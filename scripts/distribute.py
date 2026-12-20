@@ -8,7 +8,7 @@ import shutil
 import subprocess
 import tempfile
 
-from products import inventory as product_inventory, require
+from products import inventory as product_inventory, require, version
 
 UPSTREAM = 'xxxcess/argos-osint'
 DEST = 'xxxcess/noziro'
@@ -149,7 +149,40 @@ def publish(folder, tag, title, notes, preview=False, *, immutable=False):
             'Publication mismatch or mutable release ' + tag)
 
 
-def restore(channel, cache, previous):
+def verify_checkpoint(previous, bootstrap):
+    """Bind the rollback floor to the pinned signer, even after the old roles expire.
+
+    This authenticates historical comparisons only. Freshness is checked separately
+    by Updater on every refresh and every redeploy.
+    """
+    from tuf.api.metadata import Metadata
+
+    root = Metadata.from_file(str(bootstrap))
+    root.verify_delegate('root', root)
+    chain = sorted(previous.glob('*.root.json'), key=lambda p: int(p.name.split('.')[0]))
+    require(chain and chain[0].name == f'{root.signed.version}.root.json'
+            and digest(chain[0]) == digest(bootstrap), 'Checkpoint does not start at the pinned root')
+    for path in chain[1:]:
+        successor = Metadata.from_file(str(path))
+        require(successor.signed.version == root.signed.version + 1
+                and path.name == f'{successor.signed.version}.root.json', 'Incomplete root history')
+        root.verify_delegate('root', successor)
+        successor.verify_delegate('root', successor)
+        root = successor
+
+    roles = {}
+    for role in ('timestamp', 'snapshot', 'targets'):
+        metadata = Metadata.from_file(str(previous / (role + '.json')))
+        root.verify_delegate(role, metadata)
+        roles[role] = metadata.signed
+    for name, reference in (('snapshot', roles['timestamp'].snapshot_meta),
+                            ('targets', roles['snapshot'].meta['targets.json'])):
+        require(reference.version == roles[name].version, 'Checkpoint role version mismatch')
+        reference.verify_length_and_hashes((previous / (name + '.json')).read_bytes())
+    roles['targets'].targets['products.json'].verify_length_and_hashes((previous / 'products.json').read_bytes())
+
+
+def restore(channel, cache, previous, root):
     """Rebuild the TUF client's rollback state even on a fresh hosted runner."""
     prefix = 'catalog-' + channel + '-'
     records = [r for r in releases(DEST) if not r['draft']
@@ -171,6 +204,7 @@ def restore(channel, cache, previous):
             folder = cache / 'root_history' if name.endswith('.root.json') else cache
             folder.mkdir(exist_ok=True)
             shutil.copyfile(path, folder / name)
+    verify_checkpoint(previous, root)
     require(prefix + str(signed(previous / 'timestamp.json')['version']) == record['tag_name'],
             'Mismatched checkpoint')
     data = json.loads((previous / 'products.json').read_text())
@@ -247,6 +281,11 @@ def checkpoint_fetcher(previous):
             name = url.rsplit('/', 1)[-1]
             if name == 'timestamp.json':
                 yield (previous / name).read_bytes()
+            elif match := re.fullmatch(r'(?:([0-9]+)\.)?(snapshot|targets)\.json', name):
+                role = previous / (match[2] + '.json')
+                if match[1] and match[1] != str(signed(role)['version']):
+                    raise DownloadHTTPError('Missing role version', 404)
+                yield role.read_bytes()
             elif re.fullmatch(r'(?:[0-9a-f]{64}\.)?products\.json', name):
                 yield (previous / 'products.json').read_bytes()
             else:
@@ -255,10 +294,37 @@ def checkpoint_fetcher(previous):
     return Checkpoint()
 
 
+def verify_retained(channel, groups, checkpoint, previous, prior, destination):
+    """Allow explicit rollback targets only while their original bytes are authorized."""
+    current = signed(checkpoint / 'targets.json')['targets']
+    listed = {item['signature'] for group in groups.values() for item in group.values()}
+    retained = current.keys() - listed - {'products.json'}
+    if not retained:
+        return
+    require(prior, 'Rollback targets require a prior verified checkpoint')
+    old_targets = signed(previous / 'targets.json')['targets']
+    old_groups = product_inventory(prior, channel)
+    for name in retained:
+        match = re.fullmatch(r'(bbk|vigil)-(.+)-(x86_64-unknown-linux-gnu|(?:x86_64|aarch64)-apple-darwin)\.zip', name)
+        require(match and name in old_targets and old_targets[name] == current[name],
+                'Unrecognized or changed rollback target')
+        product, older, _ = match.groups()
+        require(product in old_groups and product in groups, 'Unknown rollback product')
+        prior_release = next(iter(old_groups[product].values()))
+        active = next(iter(groups[product].values()))
+        require(version(older, channel) < version(active['version'], channel)
+                and prior_release['schema'] == active['schema'], 'Incompatible rollback target')
+        release = destination.get(f'{product}-v{older}')
+        target = current[name]
+        require(release and release.get('immutable') is True and release['prerelease'] is (channel != 'stable')
+                and identities(release).get(name) == ('sha256:' + target['hashes']['sha256'], target['length']),
+                'Missing or conflicting rollback package')
+
+
 def mirror(channel, root, folder, site, fetcher=None, *, redeploy=False):
     cache, previous, checkpoint = folder / 'cache', folder / 'previous', folder / 'checkpoint'
     cache.mkdir()
-    prior = restore(channel, cache, previous)
+    prior = restore(channel, cache, previous, root)
     if redeploy:
         require(prior, 'No checkpoint for ' + channel)
         fetcher = checkpoint_fetcher(previous)
@@ -266,6 +332,7 @@ def mirror(channel, root, folder, site, fetcher=None, *, redeploy=False):
     groups = product_inventory(data, channel, prior)
     upstream = {} if redeploy else {r['tag_name']: r for r in releases(UPSTREAM) if not r['draft']}
     destination = {r['tag_name']: r for r in releases(DEST) if not r['draft']}
+    verify_retained(channel, groups, checkpoint, previous, prior, destination)
     preview = channel != 'stable'
     jobs = []
     packages = []

@@ -18,8 +18,9 @@ The combined desktop remains available via `catalog/index.json`. These archives 
 
 ## Publication and recovery
 
-Python TUF refreshes from the pinned root and the last immutable checkpoint, verifies expiry and signatures, and checks each asset against the authenticated target. The mirror also checks GitHub's source tag, release status, SHA, sizes and digests. It validates the selected bytes before publishing any new package for that channel.
+The mirror verifies the historical root chain, signatures, metadata links and inventory digest before using a checkpoint for rollback comparisons. Python TUF then refreshes from the pinned root, enforces expiry and checks each asset against the authenticated target. Expired records can establish a minimum version for a new refresh. They cannot be redeployed. The mirror also checks GitHub's source tag, release status, SHA, sizes and digests. It validates the selected bytes before publishing any new package for that channel.
 
+- To retain rollback eligibility, pass the previous signed targets and each approved BBK or Vigil package basename to the offline engineering signer. Only a previously authorized, byte-identical target with an immutable mirror release and unchanged storage schema can be retained. These older packages appear only in signed targets. Omission revokes rollback eligibility. Subsequent updates must carry forward the authorization explicitly.
 - Product tags use `<product>-v<version>`. Checkpoints use `catalog-<channel>-<timestamp version>` and contain the signed inventory, roles and rotation history. Existing tags are never edited. A rerun resumes a matching draft by uploading only missing assets. On a conflict, investigate source provenance and the draft bytes. Never clobber a mismatched upload. Issue a new version after correcting a published release.
 - Native clients authenticate `/noziro/tuf/<channel>/metadata/` and `targets/` against their embedded roots. The display catalogs `catalog/products.json`, `catalog/products-dev.json` and `catalog/products-nightly.json` add mirror URLs and expiry for web display. They cannot authorize code installation. Only the stable catalog appears on the homepage. The empty committed catalogs support local previews.
 - Failed validation leaves the current Pages deployment in place. If deployment failed after publication, rerun the failed Pages job or manually dispatch with **redeploy** enabled. That mode checks existing destination assets and revalidates unexpired checkpoints with no upstream fetch or release mutation. If a checkpoint has expired, renew trusted metadata and run a normal sync. Never bypass expiry or delete rollback state.
@@ -36,3 +37,5 @@ node --check site/site.js
 ```
 
 For an optional offline rendering check, install Playwright for Python and Chromium, then run `python3 scripts/check_site.py`. It uses synthetic catalogs and intercepts all requests at three viewport sizes. Local tests never publish.
+
+With a trusted local engineering checkout beside this repository, run `PYTHONPATH=../argos-osint/scripts python3 scripts/check_signer.py` to verify that the engineering signer and Noziro agree on the signed metadata bytes, independent updates, retained rollback packages and recovery. This check generates temporary keys and uses a simulated release service.

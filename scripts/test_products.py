@@ -123,7 +123,7 @@ class MirrorTests(unittest.TestCase):
             root.sign(previous, append=True)
         return root.to_bytes()
 
-    def sign(self, version=1, expired=False):
+    def sign(self, version=1, expired=False, retained=None):
         targets = Metadata(Targets(version=version, expires=self.expires))
         self.source = {}
         data = json.dumps(self.inventory).encode()
@@ -132,6 +132,8 @@ class MirrorTests(unittest.TestCase):
             targets.signed.targets[name] = TargetFile.from_data(name, name.encode())
             tag = 'v' + package['version']
             self.source.setdefault(tag, {})[name] = name.encode()
+        for name, content in (retained or {}).items():
+            targets.signed.targets[name] = TargetFile.from_data(name, content)
         listing = TargetFile.from_data('products.json', data)
         self.feed.files[listing.hashes['sha256'] + '.products.json'] = data
         targets.signed.targets['products.json'] = listing
@@ -214,6 +216,85 @@ class MirrorTests(unittest.TestCase):
             self.assertEqual(path.read_bytes(), (recovered / path.relative_to(site)).read_bytes())
         self.dest.pop('bbk-v1.0.0')
         self.assertRaises(ValueError, self.sync, redeploy=True)
+
+    def test_single_product_update_retains_prior_rollback_only_in_signed_targets(self):
+        self.inventory['packages'] += packages('vigil', '3.0.0')
+        self.sign()
+        self.sync()
+        previous = copy.deepcopy(self.dest)
+        retained = self.inventory['packages'][0]['signature']
+        self.inventory['packages'] = packages('bbk', '2.0.0') + packages('vigil', '3.0.0')
+        self.sign(2, retained={retained: retained.encode()})
+        # The unchanged product need not remain available at engineering.
+        self.source.pop('v3.0.0')
+        site = self.sync()
+        self.assertEqual(self.dest['vigil-v3.0.0'], previous['vigil-v3.0.0'])
+        self.assertEqual(self.dest['bbk-v1.0.0'], previous['bbk-v1.0.0'])
+        displayed = json.loads((site / 'catalog/products.json').read_text())['packages']
+        self.assertEqual({(p['product'], p['version']) for p in displayed},
+                         {('vigil', '3.0.0'), ('bbk', '2.0.0')})
+        self.assertNotIn(retained, {p['signature'] for p in displayed})
+        for deployment in (site, self.sync(redeploy=True)):
+            targets = d.signed(deployment / 'tuf/stable/metadata/targets.json')['targets']
+            self.assertIn(retained, targets)
+        # Revocation removes authorization even when the old binary still exists.
+        self.sign(3)
+        latest = self.sync()
+        self.assertNotIn(retained, d.signed(latest / 'tuf/stable/metadata/targets.json')['targets'])
+        self.sign(4, retained={retained: retained.encode()})
+        self.assertRaises(ValueError, self.sync)
+        self.assertNotIn('catalog-stable-4', self.dest)
+
+    def test_rollback_conflict_or_schema_change_prevents_publication(self):
+        self.sync()
+        retained = self.inventory['packages'][0]['signature']
+        self.inventory['packages'] = packages('bbk', '2.0.0')
+        self.sign(2, retained={retained: b'changed bytes'})
+        self.assertRaises(ValueError, self.sync)
+        for item in self.inventory['packages']:
+            item['schema'] = 2
+        self.sign(2, retained={retained: retained.encode()})
+        self.assertRaises(ValueError, self.sync)
+        self.assertNotIn('bbk-v2.0.0', self.dest)
+        self.assertNotIn('catalog-stable-2', self.dest)
+
+    def test_interrupted_deployment_recovers_after_checkpoint(self):
+        old_site = self.sync()
+        prior = (old_site / 'catalog/products.json').read_bytes()
+        self.inventory['packages'] = packages('bbk', '1.2.0')
+        self.sign(2)
+        with patch.object(d, 'render_feed', side_effect=OSError('staging disk full')):
+            self.assertRaises(OSError, self.sync)
+        self.assertIn('catalog-stable-2', self.dest)
+        self.assertEqual((old_site / 'catalog/products.json').read_bytes(), prior)
+        self.source.clear()
+        self.feed.files.clear()
+        with patch.object(d, 'gh', side_effect=AssertionError('Unexpected publication')):
+            site = self.sync(redeploy=True)
+        entries = json.loads((site / 'catalog/products.json').read_text())['packages']
+        self.assertEqual({p['version'] for p in entries}, {'1.2.0'})
+
+    def test_checkpoint_requires_authenticated_inventory_and_fresh_timestamp(self):
+        self.sync()
+        release = self.dest['catalog-stable-1']
+
+        def replace(name, data):
+            release['files'][name] = data
+            record = next(a for a in release['assets'] if a['name'] == name)
+            record.update(asset(name, data))
+
+        # A matching GitHub digest alone cannot establish the rollback floor.
+        original = release['files']['products.json']
+        replace('products.json', json.dumps(dict(format=3, packages=packages('bbk', '0.9.0'))).encode())
+        self.assertRaises(exceptions.LengthOrHashMismatchError, self.sync, redeploy=True)
+        replace('products.json', original)
+        self.sign(expired=True)
+        replace('timestamp.json', self.feed.files['timestamp.json'])
+        self.assertRaises(exceptions.ExpiredMetadataError, self.sync, redeploy=True)
+        # A fresh update can advance past expired historical metadata.
+        self.sign(2)
+        self.sync()
+        self.assertIn('catalog-stable-2', self.dest)
 
     def test_bad_signer_expiry(self):
         self.sign(expired=True)
