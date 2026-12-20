@@ -132,6 +132,7 @@ class MirrorTests(unittest.TestCase):
             targets.signed.targets[name] = TargetFile.from_data(name, name.encode())
             tag = 'v' + package['version']
             self.source.setdefault(tag, {})[name] = name.encode()
+        self.release_metadata()
         for name, content in (retained or {}).items():
             targets.signed.targets[name] = TargetFile.from_data(name, content)
         listing = TargetFile.from_data('products.json', data)
@@ -148,6 +149,28 @@ class MirrorTests(unittest.TestCase):
         timestamp.signed.snapshot_meta = MetaFile.from_data(version, snapshot.to_bytes(), ['sha256'])
         timestamp.sign(self.keys['timestamp'])
         self.feed.files['timestamp.json'] = timestamp.to_bytes()
+
+    def release_metadata(self):
+        for tag, files in self.source.items():
+            items = [item for item in self.inventory['packages'] if 'v' + item['version'] == tag]
+            channel = items[0]['channel']
+            groups = inventory(dict(format=3, packages=items), channel)
+            plan = dict(channel=channel, publish=True, event='push', products=list(groups),
+                        ref='refs/heads/' + ('main' if channel == 'stable' else channel),
+                        prerelease=channel != 'stable', tag=tag, version=tag[1:], head=items[0]['revision'],
+                        team='ABCDEF1234', product_receipts={})
+            for product, group in groups.items():
+                for name, (target, selected) in d.source_receipts(group).items():
+                    receipt = dict(format=1, profile='release', product=product, target=target,
+                                   revision=plan['head'], version=plan['version'], notarized_team=plan['team'],
+                                   packages={p['signature']: dict(bytes=p['bytes'], sha256=p['sha256'])
+                                             for p in selected})
+                    files[name] = json.dumps(receipt).encode()
+                    plan['product_receipts'][name] = hashlib.sha256(files[name]).hexdigest()
+            files['products.json'] = json.dumps(dict(format=3, packages=[dict(p, rollout='paused')
+                                                                        for p in items])).encode()
+            hashes = {name: hashlib.sha256(data).hexdigest() for name, data in files.items()}
+            files['release.json'] = json.dumps(dict(format=2, plan=plan, assets=hashes)).encode()
 
     def api(self, endpoint):
         if '/commits/' in endpoint:
@@ -307,13 +330,56 @@ class MirrorTests(unittest.TestCase):
     def test_tamper(self):
         def damage(repo, tag, folder, names):
             self.fetch(repo, tag, folder, names)
-            (folder / names[0]).write_bytes(b'bad')
+            if names[0].endswith('.zip'):
+                (folder / names[0]).write_bytes(b'bad')
         with patch.object(d, 'fetch', side_effect=damage):
             self.assertRaises(exceptions.LengthOrHashMismatchError, self.sync)
         self.assertFalse(self.dest)
 
+    def test_unsigned_preview_and_untrusted_release_origin_are_rejected(self):
+        files = self.source['v1.0.0']
+        original = files['release.json']
+        for key, value in (('publish', False), ('event', 'pull_request'), ('ref', 'refs/heads/nightly'),
+                           ('head', '9' * 40), ('products', ['venture'])):
+            evidence = json.loads(original)
+            evidence['plan'][key] = value
+            files['release.json'] = json.dumps(evidence).encode()
+            self.assertRaises(ValueError, self.sync)
+        # Even a pinned, digest-matching preview receipt cannot authorize release.
+        evidence = json.loads(original)
+        name = next(iter(evidence['plan']['product_receipts']))
+        files[name] = json.dumps(dict(json.loads(files[name]), profile='preview')).encode()
+        digest = hashlib.sha256(files[name]).hexdigest()
+        evidence['plan']['product_receipts'][name] = digest
+        evidence['assets'][name] = digest
+        files['release.json'] = json.dumps(evidence).encode()
+        self.assertRaisesRegex(ValueError, 'Unapproved build receipt', self.sync)
+        self.assertFalse(self.dest)
+
+    def test_published_orphan_must_still_pass_provenance(self):
+        self.sync()
+        self.dest.pop('catalog-stable-1')
+        files = self.source['v1.0.0']
+        original = files.pop('release.json')
+        self.assertRaises(ValueError, self.sync)
+        self.assertNotIn('catalog-stable-1', self.dest)
+        files['release.json'] = original
+        self.sync()
+        self.assertIn('catalog-stable-1', self.dest)
+
+    def test_source_allows_rollout_change_only(self):
+        files = self.source['v1.0.0']
+        evidence = json.loads(files['release.json'])
+        source = json.loads(files['products.json'])
+        source['packages'][0]['minimum_os'] = 'glibc 2.17'
+        files['products.json'] = json.dumps(source).encode()
+        evidence['assets']['products.json'] = hashlib.sha256(files['products.json']).hexdigest()
+        files['release.json'] = json.dumps(evidence).encode()
+        self.assertRaisesRegex(ValueError, 'differs from engineering inventory', self.sync)
+        self.assertFalse(self.dest)
+
     def test_missing_target_and_wrong_commit(self):
-        self.source['v1.0.0'].popitem()
+        self.source['v1.0.0'].pop(self.inventory['packages'][0]['signature'])
         self.assertRaises(ValueError, self.sync)
         self.sign()
         with patch.object(d, 'api', side_effect=lambda endpoint:

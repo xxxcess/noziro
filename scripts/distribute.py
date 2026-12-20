@@ -294,6 +294,66 @@ def checkpoint_fetcher(previous):
     return Checkpoint()
 
 
+def source_receipts(group):
+    """Map the selected platform targets to native_payload's build receipts."""
+    receipts = {}
+    for item in group.values():
+        product = item['product']
+        if item['os'] == 'macos':
+            target = item['arch'] + '-apple-darwin'
+            bundle = {'venture': 'Venture', 'vigil': 'Vigil', 'bbk': 'BBK'}[product] + '.app'
+        else:
+            target = LINUX
+            bundle = 'fleetworks-' + ('desktop' if product == 'venture' else product)
+        name = f'{target}-{bundle}.inventory.json'
+        receipts.setdefault(name, (target, []))[1].append(item)
+    return receipts
+
+
+def verify_source(folder, release, group):
+    """Bind an approved TUF promotion to the original engineering build."""
+    first = next(iter(group.values()))
+    product, channel = first['product'], first['channel']
+    tag = 'v' + first['version']
+    branch = 'main' if channel == 'stable' else channel
+    receipts = source_receipts(group)
+    assets = identities(release)
+    names = ['release.json', 'products.json', *receipts]
+    require(all(name in assets and 0 < assets[name][1] <= 4 * 1024 * 1024 for name in names),
+            'Missing or oversized engineering provenance')
+    folder.mkdir()
+    fetch(UPSTREAM, tag, folder, names)
+    for name in names:
+        path = folder / name
+        require(assets[name] == ('sha256:' + digest(path), path.stat().st_size),
+                'Engineering metadata digest mismatch')
+    evidence = json.loads((folder / 'release.json').read_text())
+    plan = evidence['plan']
+    require(evidence['format'] == 2 and plan['publish'] is True and plan['event'] == 'push'
+            and plan['ref'] == 'refs/heads/' + branch and plan['channel'] == channel
+            and plan['prerelease'] is (channel != 'stable') and plan['tag'] == tag
+            and plan['version'] == first['version'] and plan['head'] == first['revision']
+            and product in plan['products'], 'Unapproved engineering release plan')
+    for name in names[1:] + [item['signature'] for item in group.values()]:
+        require(assets[name][0] == 'sha256:' + evidence['assets'][name],
+                'Engineering asset differs from release plan')
+    source = product_inventory(json.loads((folder / 'products.json').read_text()), channel)
+    for platform, item in group.items():
+        require(product in source and dict(source[product][platform], rollout=item['rollout']) == item,
+                'Signed package differs from engineering inventory')
+    for name, (target, items) in receipts.items():
+        receipt = json.loads((folder / name).read_text())
+        require(plan['product_receipts'][name] == evidence['assets'][name]
+                and receipt['profile'] == 'release' and receipt['format'] == 1
+                and receipt['target'] == target and receipt['product'] == product
+                and receipt['revision'] == first['revision'] and receipt['version'] == first['version']
+                and receipt['packages'] == {item['signature']: {'bytes': item['bytes'], 'sha256': item['sha256']}
+                                            for item in items}, 'Unapproved build receipt')
+        if target in MAC:
+            require(re.fullmatch(r'[A-Z0-9]{10}', plan['team']) and receipt['notarized_team'] == plan['team'],
+                    'Missing macOS team approval')
+
+
 def verify_retained(channel, groups, checkpoint, previous, prior, destination):
     """Allow explicit rollback targets only while their original bytes are authorized."""
     current = signed(checkpoint / 'targets.json')['targets']
@@ -334,6 +394,7 @@ def mirror(channel, root, folder, site, fetcher=None, *, redeploy=False):
     destination = {r['tag_name']: r for r in releases(DEST) if not r['draft']}
     verify_retained(channel, groups, checkpoint, previous, prior, destination)
     preview = channel != 'stable'
+    approved = {(p['product'], p['version']) for p in prior['packages']} if prior else set()
     jobs = []
     packages = []
     for product, group in groups.items():
@@ -352,11 +413,16 @@ def mirror(channel, root, folder, site, fetcher=None, *, redeploy=False):
             require(destination[tag]['prerelease'] is preview and destination[tag].get('immutable') is True
                     and identities(destination[tag]) == expected,
                     'Conflicting published package ' + tag)
-            continue
+            if (product, first['version']) in approved:
+                continue
         require(source in upstream and upstream[source]['prerelease'] is preview
                 and expected.items() <= identities(upstream[source]).items(), 'Missing release assets')
         require(api(f'repos/{UPSTREAM}/commits/{source}')['sha'] == first['revision'],
                 'Engineering release tag mismatch')
+        verify_source(folder / ('evidence-' + product), upstream[source], group)
+        # An interrupted sync can leave a public tag without a verified channel checkpoint.
+        if tag in destination:
+            continue
         stage = folder / product
         stage.mkdir()
         fetch(UPSTREAM, source, stage, sorted(expected))
