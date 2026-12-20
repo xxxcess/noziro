@@ -42,15 +42,10 @@ def check(browser, width, height):
         page.goto(BASE + 'index.html', wait_until='networkidle')
         page.select_option('#platform', MAC)
         assert not page.locator('.shot, #preview, img[src$=".webp"], img[src$="studio.png"]').count()
+        assert not page.locator('#bbk, #vigil, .art, .apps, .hero h1, .hero p, a[href="#vigil"], a[href="#bbk"]').count()
+        assert page.locator('.mark').is_visible()
+        assert page.locator('#download canvas').is_visible()
         fits()
-
-    def availability(*available):
-        for product in ('vigil', 'bbk'):
-            status = page.locator(f'#{product} .status').text_content().strip()
-            if product in available:
-                assert 'Available in Venture' in status, (product, status)
-            else:
-                assert not status, (product, status)
 
     def toggle_details(section):
         details = page.locator(section + ' details')
@@ -70,9 +65,8 @@ def check(browser, width, height):
     platform()
     assert page.locator('#fallback').is_visible()
     assert links.count() == 0 and 'Combined desktop archive' in page.text_content('#combined')
-    availability()
     toggle_details('#combined')
-    # Only one optional product is available per platform in this display fixture.
+    # Companion entries must never appear as desktop downloads.
     feed['packages'] = (packages('venture')
                         + [p for p in packages('bbk') if p['os'] == 'macos']
                         + [p for p in packages('vigil') if p['os'] == 'linux'])
@@ -85,12 +79,10 @@ def check(browser, width, height):
         assert links.count() == 1 and links.is_visible() and 'Download Venture' in links.inner_text()
         assert links.get_attribute('href').endswith(target + '.dmg')
         assert page.locator('#fallback').is_hidden()
-        availability('bbk')
         toggle_details('#products')
         fits()
 
     page.select_option('#platform', LINUX)
-    availability('vigil')
     assert links.count() == 2 and not page.text_content('#combined').strip()
     assert page.locator('#products a.cta:visible').count() == 1
     assert {link.get_attribute('href').split('.')[-1] for link in links.all()} == {'deb', 'run'}
@@ -102,21 +94,18 @@ def check(browser, width, height):
         item['rollout'] = 'paused'
     platform()
     assert links.count() == 0
-    availability()
     urls = [item['mirror_url'] for item in feed['packages']]
     for item in feed['packages']:
         item['rollout'] = 'active'
         item['mirror_url'] = 'https://example.org/bad'
     platform()
     assert links.count() == 0
-    availability()
     for item, url in zip(feed['packages'], urls):
         item['mirror_url'] = url
     feed['expires'] = '2000-01-01T00:00:00Z'
     platform()
     assert page.locator('#fallback').is_visible()
     assert links.count() == 0 and 'could not be verified' in page.inner_text('#availability')
-    availability()
     assert not errors, errors
     page.close()
 

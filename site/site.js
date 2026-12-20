@@ -29,11 +29,7 @@ function available(entry,product,os,arch) {
     entry.notes===releases+'v'+entry.version && typeof entry.minimum_os==='string' && entry.minimum_os.trim() &&
     Number.isSafeInteger(entry.staging_bytes) && entry.staging_bytes>0;
 }
-function showProduct(product,entries) {
-  if (product!=='venture') {
-    $(product).querySelector('.status').textContent=entries.length?'Available in Venture':'';
-    return;
-  }
+function showProduct(entries) {
   if (!entries.length) return;
   const details=element('details','');
   details.append(element('summary','Download details'));
@@ -75,7 +71,6 @@ function showDesktop(data,selected) {
 function renderDownloads(feed,desktop) {
   const selected=$('platform').value;
   for (const id of ['products','combined']) $(id).replaceChildren();
-  for (const status of document.querySelectorAll('.status')) status.textContent='';
   $('fallback').hidden=false;
   if (!Object.hasOwn(systems,selected)) {
     $('availability').textContent='For macOS and Linux';
@@ -84,9 +79,7 @@ function renderDownloads(feed,desktop) {
   const fresh=feed?.format===3 && feed.channel==='stable' && Array.isArray(feed.packages) &&
     (!feed.packages.length || Date.parse(feed.expires)>Date.now());
   if (fresh) {
-    for (const product of ['venture','vigil','bbk']) {
-      showProduct(product,feed.packages.filter(entry=>available(entry,product,...systems[selected])));
-    }
+    showProduct(feed.packages.filter(entry=>available(entry,'venture',...systems[selected])));
   }
   const ready=!!$('products').querySelector('a');
   $('fallback').hidden=ready;

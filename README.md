@@ -9,4 +9,4 @@ Public desktop site and distribution mirror for [Fleetworks](https://github.com/
 
 Venture, Vigil and BBK are previews of the proposed standalone experience. The mirror preserves combined Fleetworks Desktop builds. Independent product channels stay disabled until approved trust roots and verified packages are available. See [operations](OPERATIONS.md) for verification and recovery.
 
-To preview locally, run `python3 -m http.server 8080 --directory site` and open http://localhost:8080/. The site uses the Fleetworks orbit theme and the two illustrations from the Venture library. Only those artwork regions are displayed.
+To preview locally, run `python3 -m http.server 8080 --directory site` and open http://localhost:8080/.
