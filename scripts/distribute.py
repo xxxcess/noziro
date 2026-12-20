@@ -8,6 +8,7 @@ import shutil
 import subprocess
 import tempfile
 
+from packs import read as read_packs
 from products import inventory as product_inventory, require, version
 
 UPSTREAM = 'xxxcess/argos-osint'
@@ -15,6 +16,7 @@ DEST = 'xxxcess/noziro'
 MAC = ('aarch64-apple-darwin', 'x86_64-apple-darwin')
 LINUX = 'x86_64-unknown-linux-gnu'
 CATALOG = Path('site/catalog/index.json')
+INVENTORIES = {'products.json': 1024 * 1024, 'packs.json': 8 * 1024 * 1024}
 
 
 def gh(*args):
@@ -179,14 +181,20 @@ def verify_checkpoint(previous, bootstrap):
                             ('targets', roles['snapshot'].meta['targets.json'])):
         require(reference.version == roles[name].version, 'Checkpoint role version mismatch')
         reference.verify_length_and_hashes((previous / (name + '.json')).read_bytes())
-    roles['targets'].targets['products.json'].verify_length_and_hashes((previous / 'products.json').read_bytes())
+    for name in INVENTORIES:
+        path = previous / name
+        target = roles['targets'].targets.get(name)
+        require(path.exists() == (target is not None), 'Incomplete checkpoint inventory ' + name)
+        if target is not None:
+            target.verify_length_and_hashes(path.read_bytes())
 
 
-def restore(channel, cache, previous, root):
+def restore(channel, cache, previous, root, *, packs_only=False):
     """Rebuild the TUF client's rollback state even on a fresh hosted runner."""
     prefix = 'catalog-' + channel + '-'
     records = [r for r in releases(DEST) if not r['draft']
-               and re.fullmatch(prefix + r'[1-9][0-9]*', r['tag_name'])]
+               and re.fullmatch(prefix + r'[1-9][0-9]*', r['tag_name'])
+               and (not packs_only or any(a['name'] == 'packs.json' for a in r['assets']))]
     if not records:
         return None
     record = max(records, key=lambda r: int(r['tag_name'][len(prefix):]))
@@ -194,13 +202,16 @@ def restore(channel, cache, previous, root):
     files = identities(record)
     roles = {'products.json', 'timestamp.json', 'targets.json', 'snapshot.json'}
     require(roles <= files.keys() and all(re.fullmatch(r'[1-9][0-9]*\.root\.json', name)
-                                       for name in files.keys() - roles), 'Invalid metadata archive')
+                                       for name in files.keys() - roles - INVENTORIES.keys()),
+            'Invalid metadata archive')
+    for name in files.keys() & INVENTORIES.keys():
+        require(0 < files[name][1] <= INVENTORIES[name], 'Oversized checkpoint inventory')
     previous.mkdir()
     fetch(DEST, record['tag_name'], previous, sorted(files))
     for name, identity in files.items():
         path = previous / name
         require(('sha256:' + digest(path), path.stat().st_size) == identity, 'Archive digest mismatch')
-        if name != 'products.json':
+        if name not in INVENTORIES:
             folder = cache / 'root_history' if name.endswith('.root.json') else cache
             folder.mkdir(exist_ok=True)
             shutil.copyfile(path, folder / name)
@@ -223,12 +234,15 @@ def authenticate(channel, root, cache, checkpoint, previous, fetcher=None):
     updater = Updater(str(cache), base + 'metadata/', target_base_url=base + 'targets/',
                       bootstrap=root.read_bytes(), fetcher=fetcher)
     updater.refresh()
-    listing = updater.get_targetinfo('products.json')
-    require(listing is not None and listing.length <= 1024 * 1024
-            and set(listing.hashes) == {'sha256'}, 'Missing or invalid inventory target')
+    require(not signed(cache / 'targets.json').get('delegations'), 'Top-level suite targets required')
     checkpoint.mkdir()
-    path = checkpoint / 'products.json'
-    updater.download_target(listing, str(path))
+    for name, limit in INVENTORIES.items():
+        listing = updater.get_targetinfo(name)
+        if name == 'packs.json' and listing is None:
+            continue
+        require(listing is not None and 0 < listing.length <= limit
+                and set(listing.hashes) == {'sha256'}, 'Missing or invalid inventory target ' + name)
+        updater.download_target(listing, str(checkpoint / name))
     for role in ('targets', 'timestamp', 'snapshot'):
         current = cache / (role + '.json')
         prior = previous / current.name
@@ -237,13 +251,12 @@ def authenticate(channel, root, cache, checkpoint, previous, fetcher=None):
             require(after > before or (after == before and digest(prior) == digest(current)),
                     'Metadata rollback or conflict')
         shutil.copyfile(current, checkpoint / current.name)
-    require(not signed(cache / 'targets.json').get('delegations'), 'Top-level suite targets required')
     # Only export roots the verifier actually traversed.
     start, end = signed(root)['version'], signed(cache / 'root.json')['version']
     for number in range(start, end + 1):
         name = f'{number}.root.json'
         shutil.copyfile(cache / 'root_history' / name, checkpoint / name)
-    return updater, json.loads(path.read_text())
+    return updater, json.loads((checkpoint / 'products.json').read_text())
 
 
 def render_feed(checkpoint, site, channel, packages):
@@ -253,7 +266,7 @@ def render_feed(checkpoint, site, channel, packages):
     targets.mkdir()
     expires = []
     for path in checkpoint.iterdir():
-        if path.name == 'products.json':
+        if path.name in INVENTORIES:
             shutil.copyfile(path, targets / path.name)
             shutil.copyfile(path, targets / (digest(path) + '.' + path.name))
             continue
@@ -286,8 +299,8 @@ def checkpoint_fetcher(previous):
                 if match[1] and match[1] != str(signed(role)['version']):
                     raise DownloadHTTPError('Missing role version', 404)
                 yield role.read_bytes()
-            elif re.fullmatch(r'(?:[0-9a-f]{64}\.)?products\.json', name):
-                yield (previous / 'products.json').read_bytes()
+            elif match := re.fullmatch(r'(?:[0-9a-f]{64}\.)?((?:products|packs)\.json)', name):
+                yield (previous / match[1]).read_bytes()
             else:
                 raise DownloadHTTPError('Missing from checkpoint', 404)
 
@@ -354,11 +367,47 @@ def verify_source(folder, release, group):
                     'Missing macOS team approval')
 
 
-def verify_retained(channel, groups, checkpoint, previous, prior, destination):
+def verify_packs(channel, root, checkpoint, previous, updater, upstream, redeploy):
+    path = checkpoint / 'packs.json'
+    if not path.exists():
+        return set()
+    packs = read_packs(path, channel)
+    first = next(iter(packs.values()))
+    prior = previous / 'packs.json'
+    if not prior.exists() and previous.exists():
+        # A signed omission revokes access but cannot reset the version floor.
+        history = previous.parent / 'pack-history'
+        cache = previous.parent / 'pack-cache'
+        cache.mkdir()
+        restore(channel, cache, history, root, packs_only=True)
+        prior = history / 'packs.json'
+    if prior.exists():
+        previous_packs = read_packs(prior, channel)
+        old = next(iter(previous_packs.values()))
+        require(packs == previous_packs or version(first['version'], channel) > version(old['version'], channel),
+                'Pack rollback or conflicting version')
+    expected = {}
+    for name, item in packs.items():
+        target = updater.get_targetinfo(name)
+        require(target is not None and target.length == item['bytes']
+                and target.hashes == {'sha256': item['sha256']}, 'Untrusted pack ' + name)
+        expected[name] = ('sha256:' + item['sha256'], item['bytes'])
+    # Large ZIP files stay on the immutable engineering release. Venture verifies
+    # their actual bytes against these signed targets when the user opts in.
+    if not redeploy:
+        tag = 'v' + first['version']
+        release = upstream.get(tag)
+        require(release and release.get('immutable') is True and release['prerelease'] is (channel != 'stable')
+                and expected.items() <= identities(release).items(), 'Missing, changed or mutable pack release')
+        require(api(f'repos/{UPSTREAM}/commits/{tag}')['sha'] == first['revision'], 'Pack release tag mismatch')
+    return set(packs)
+
+
+def verify_retained(channel, groups, checkpoint, previous, prior, destination, pack_names):
     """Allow explicit rollback targets only while their original bytes are authorized."""
     current = signed(checkpoint / 'targets.json')['targets']
     listed = {item['signature'] for group in groups.values() for item in group.values()}
-    retained = current.keys() - listed - {'products.json'}
+    retained = current.keys() - listed - INVENTORIES.keys() - pack_names
     if not retained:
         return
     require(prior, 'Rollback targets require a prior verified checkpoint')
@@ -392,7 +441,8 @@ def mirror(channel, root, folder, site, fetcher=None, *, redeploy=False):
     groups = product_inventory(data, channel, prior)
     upstream = {} if redeploy else {r['tag_name']: r for r in releases(UPSTREAM) if not r['draft']}
     destination = {r['tag_name']: r for r in releases(DEST) if not r['draft']}
-    verify_retained(channel, groups, checkpoint, previous, prior, destination)
+    pack_names = verify_packs(channel, root, checkpoint, previous, updater, upstream, redeploy)
+    verify_retained(channel, groups, checkpoint, previous, prior, destination, pack_names)
     preview = channel != 'stable'
     approved = {(p['product'], p['version']) for p in prior['packages']} if prior else set()
     jobs = []

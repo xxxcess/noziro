@@ -7,6 +7,7 @@ import hashlib
 import json
 import unittest
 
+from test_fleetworks_sign import pack_fixture
 import fleetworks_products as engineering
 import fleetworks_sign
 from test_products import MirrorTests, packages
@@ -46,7 +47,16 @@ class EngineeringIntegration(MirrorTests):
             assets = {name: hashlib.sha256(data).hexdigest() for name, data in files.items()}
             files['release.json'] = json.dumps(dict(format=2, plan=plan, assets=assets)).encode()
 
-    def engineering(self, number, previous=None, retain=()):
+    def signed_packs(self):
+        """Use the engineering splitter to construct all six archive targets."""
+        folders = pack_fixture(self.base, '4.0.0', 'b' * 40)
+        release = self.source['v4.0.0'] = {}
+        for folder in folders:
+            release.update({path.name: path.read_bytes() for path in folder.glob('*.zip')})
+        data, _ = fleetworks_sign.pack_targets('stable', folders)
+        return dict(pack_dirs=folders, approved_packs_digest=hashlib.sha256(data).hexdigest())
+
+    def engineering(self, number, previous=None, retain=(), packs=False):
         (self.base / 'stable.root.json').write_bytes(self.root.read_bytes())
         for role, key in self.keys.items():
             if role != 'root':
@@ -67,7 +77,8 @@ class EngineeringIntegration(MirrorTests):
         inventory.write_text(json.dumps(dict(format=3, packages=approved), sort_keys=True) + '\n')
         output = self.base / f'engineering-{number}'
         fleetworks_sign.prepare('stable', self.base, hashlib.sha256(inventory.read_bytes()).hexdigest(),
-                                self.base, number, output, trust=self.base, previous=previous, retain=retain)
+                                self.base, number, output, trust=self.base, previous=previous, retain=retain,
+                                **(self.signed_packs() if packs else {}))
         self.feed.files = {p.name: p.read_bytes() for p in output.rglob('*.json')}
         site = self.sync()
         for path in output.rglob('*.json'):
@@ -80,12 +91,14 @@ class EngineeringIntegration(MirrorTests):
         self.inventory['packages'] += unchanged
         prior = self.engineering(1)
         self.inventory['packages'] = packages('bbk', '2.0.0') + unchanged
-        self.engineering(2, prior, retain)
+        self.engineering(2, prior, retain, packs=True)
         self.feed.files.clear()
         self.source.clear()
         site = self.sync(redeploy=True)
         self.assertEqual(set(self.dest), {'venture-v3.1.0', 'vigil-v3.0.0', 'bbk-v1.0.0', 'bbk-v2.0.0',
                                           'catalog-stable-1', 'catalog-stable-2'})
+        self.assertEqual(len(json.loads((site / 'tuf/stable/targets/packs.json').read_text())['packages']), 6)
+        self.assertFalse(list(site.rglob('*.zip')))
         self.assertEqual(len(json.loads((site / 'catalog/products.json').read_text())['packages']), 10)
 
 

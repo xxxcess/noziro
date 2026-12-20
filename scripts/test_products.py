@@ -34,6 +34,24 @@ def packages(product, version='1.0.0', channel='stable'):
     return result
 
 
+def packs(version='2.0.0'):
+    packages = []
+    for target in (*d.MAC, d.LINUX):
+        linux = target == d.LINUX
+        host = 'bin/argos-api-host' if linux else 'Contents/MacOS/argos-api-host'
+        prefix = ('share/fleetworks/resources/' if linux else 'Contents/Resources/') + 'inbox-qa-pack/'
+        manifest = ('share/fleetworks/' if linux else 'Contents/Resources/') + 'fleetworks-manifest.json'
+        worker = prefix + 'bin/fleetworks-assistant-bert'
+        for product, paths in [('embedded', [host]), ('assistant', [worker, prefix + 'manifest.json', manifest])]:
+            files = {p: dict(owner=product, bytes=1, sha256='e'*64, version=version,
+                             executable=p in (host, worker)) for p in paths}
+            name = f'{product}-{version}-{target}.zip'
+            packages.append(dict(product=product, version=version, revision='b'*40, target=target,
+                                 signature=name, bytes=len(name), sha256=hashlib.sha256(name.encode()).hexdigest(),
+                                 unpacked_bytes=len(files), files=files))
+    return dict(format=1, channel='stable', packages=packages)
+
+
 class InventoryTests(unittest.TestCase):
     def test_per_product(self):
         old = dict(format=3, packages=packages('venture', '3.2.1') + packages('bbk'))
@@ -103,6 +121,7 @@ class MirrorTests(unittest.TestCase):
         self.root.write_bytes(self.make_root())
         self.dest = {}
         self.source = {}
+        self.immutable = True
         self.inventory = dict(format=3, packages=packages('bbk'))
         self.sign()
         self.start(patch.dict(d.os.environ, GITHUB_SHA='a'*40))
@@ -123,7 +142,7 @@ class MirrorTests(unittest.TestCase):
             root.sign(previous, append=True)
         return root.to_bytes()
 
-    def sign(self, version=1, expired=False, retained=None):
+    def sign(self, version=1, expired=False, retained=None, packs=None):
         targets = Metadata(Targets(version=version, expires=self.expires))
         self.source = {}
         data = json.dumps(self.inventory).encode()
@@ -133,6 +152,15 @@ class MirrorTests(unittest.TestCase):
             tag = 'v' + package['version']
             self.source.setdefault(tag, {})[name] = name.encode()
         self.release_metadata()
+        if packs is not None:
+            raw = json.dumps(packs).encode()
+            entry = TargetFile.from_data('packs.json', raw)
+            self.feed.files[entry.hashes['sha256'] + '.packs.json'] = raw
+            targets.signed.targets['packs.json'] = entry
+            for item in packs['packages']:
+                name = item['signature']
+                targets.signed.targets[name] = TargetFile.from_data(name, name.encode())
+                self.source.setdefault('v' + item['version'], {})[name] = name.encode()
         for name, content in (retained or {}).items():
             targets.signed.targets[name] = TargetFile.from_data(name, content)
         listing = TargetFile.from_data('products.json', data)
@@ -177,7 +205,7 @@ class MirrorTests(unittest.TestCase):
             return {'sha': 'b' * 40}
         if d.DEST in endpoint:
             return list(self.dest.values())
-        return [dict(tag_name=tag, draft=False, prerelease=False,
+        return [dict(tag_name=tag, draft=False, prerelease=False, immutable=self.immutable,
                      assets=[asset(k, v) for k, v in files.items()]) for tag, files in self.source.items()]
 
     def fetch(self, repo, tag, folder, names):
@@ -318,6 +346,82 @@ class MirrorTests(unittest.TestCase):
         self.sign(2)
         self.sync()
         self.assertIn('catalog-stable-2', self.dest)
+
+    def test_pack_metadata_only_and_offline_redeploy(self):
+        inventory = packs()
+        self.sign(packs=inventory)
+        with patch.object(d, 'fetch', wraps=self.fetch) as downloads:
+            site = self.sync()
+            for call in downloads.call_args_list:
+                self.assertFalse(any(name.startswith(('assistant-', 'embedded-')) for name in call.args[3]))
+        self.assertEqual(set(self.dest), {'bbk-v1.0.0', 'catalog-stable-1'})
+        self.assertEqual({p['product'] for p in json.loads((site / 'catalog/products.json').read_text())['packages']},
+                         {'bbk'})
+        self.assertFalse(list(site.rglob('*.zip')))
+        self.feed.files.clear()
+        self.source.clear()
+        for deployment in (site, self.sync(redeploy=True)):
+            targets = deployment / 'tuf/stable/targets'
+            data = (targets / 'packs.json').read_bytes()
+            self.assertEqual(json.loads(data), inventory)
+            self.assertEqual(data, (targets / (hashlib.sha256(data).hexdigest() + '.packs.json')).read_bytes())
+            self.assertEqual(data, self.dest['catalog-stable-1']['files']['packs.json'])
+
+    def test_packs_independent_of_app_rollback_and_revocation(self):
+        self.sync()
+        retained = self.inventory['packages'][0]['signature']
+        self.inventory['packages'] = packages('bbk', '1.1.0')
+        self.sign(2, packs=packs(), retained={retained: retained.encode()})
+        site = self.sync()
+        self.assertIn(retained, d.signed(site / 'tuf/stable/metadata/targets.json')['targets'])
+        self.sign(3, packs=packs('1.9.0'))
+        self.assertRaisesRegex(ValueError, 'Pack rollback', self.sync)
+        self.sign(4)
+        self.assertFalse((self.sync() / 'tuf/stable/targets/packs.json').exists())
+        self.sign(5, packs=packs('1.9.0'))
+        self.assertRaisesRegex(ValueError, 'Pack rollback', self.sync)
+        self.sign(6, packs=packs('2.1.0'))
+        self.sync()
+
+    def test_pack_source_and_digest_failures_leave_prior_deployment_intact(self):
+        self.sync()
+        inventory = packs()
+        first = inventory['packages'][0]
+        self.sign(2, packs=inventory)
+        self.source['v2.0.0'][first['signature']] = b'altered'
+        self.assertRaisesRegex(ValueError, 'pack release', self.sync)
+        self.sign(2, packs=inventory)
+        with patch.object(self, 'immutable', False):
+            self.assertRaisesRegex(ValueError, 'mutable pack release', self.sync)
+        self.sign(2, packs=inventory)
+        first['sha256'] = '0'*64
+        self.sign(2, packs=inventory)
+        self.assertRaisesRegex(ValueError, 'Untrusted pack', self.sync)
+        self.sign(2, retained={first['signature']: b'orphan'})
+        self.assertRaisesRegex(ValueError, 'rollback target', self.sync)
+        self.assertNotIn('catalog-stable-2', self.dest)
+
+    def test_pack_metadata_corruption_and_bad_file_receipts(self):
+        self.sign(packs=packs())
+        listing = next(k for k in self.feed.files if k.endswith('.packs.json'))
+        self.feed.files[listing] = b'invalid'
+        self.assertRaises(exceptions.LengthOrHashMismatchError, self.sync)
+        invalid = packs()
+        invalid['packages'].pop()
+        self.sign(packs=invalid)
+        self.assertRaisesRegex(ValueError, 'Incomplete pack', self.sync)
+        for field, bad in [('owner', 'assistant'), ('executable', False), ('bytes', 2**32 + 1)]:
+            invalid = packs()
+            first = invalid['packages'][0]
+            next(iter(first['files'].values()))[field] = bad
+            self.sign(packs=invalid)
+            self.assertRaises(ValueError, self.sync)
+        invalid = packs()
+        files = invalid['packages'][0]['files']
+        files['../bin/argos-api-host'] = next(iter(files.values()))
+        self.sign(packs=invalid)
+        self.assertRaisesRegex(ValueError, 'Invalid pack path', self.sync)
+        self.assertFalse(self.dest)
 
     def test_bad_signer_expiry(self):
         self.sign(expired=True)
