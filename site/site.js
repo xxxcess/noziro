@@ -1,47 +1,5 @@
 'use strict';
 const $ = id => document.getElementById(id);
-const products = [
-  ['Workstation','Venture','Start with a spreadsheet. Inspect the fields, follow a change back to its source and turn the evidence into a report in Dataset Studio.',
-    [['Dataset Studio','studio.png','Dataset Studio profile with example data'],['Launcher','venture.webp','Venture application library']]],
-  ['Local security','Vigil','Review a warning, trace a connection to a local application and replay the checks behind it. You choose when observation begins.',
-    [['Threat graph','vigil.webp','Vigil Studio connecting a request to its host and application']]],
-  ['Bombs, Banners & Knights','BBK','Choose a squad and use terrain to control what your opponent can see. Revisit a saved match one turn at a time in BBK Studio.',
-    [['Classic','bbk.webp','BBK Classic with the Bomber selected'],['Match history','replay.webp','Turn history and replay in BBK Studio']]]
-];
-const tabs = [...document.querySelectorAll('.switch button')];
-function choose(i) {
-  tabs.forEach((tab,k) => tab.setAttribute('aria-pressed',String(k===i)));
-  const [kind,name,copy,views] = products[i];
-  $('kind').textContent = '0'+(i+1)+' / '+kind;
-  $('name').textContent = name;
-  $('copy').textContent = copy;
-  $('views').textContent = '';
-  views.forEach(([title,file,alt],index) => {
-    const btn = document.createElement('button');
-    btn.textContent = title;
-    btn.onclick = () => {
-      for (const sibling of $('views').children) sibling.setAttribute('aria-pressed',String(btn===sibling));
-      $('preview').src = 'assets/'+file;
-      $('preview').alt = alt;
-      $('caption').textContent = title + (file==='studio.png'?' · Rune test capture':' · Design preview');
-    };
-    if (views.length>1) $('views').append(btn);
-    if (!index) btn.click();
-  });
-}
-tabs.forEach((tab,i)=>tab.onclick=()=>choose(i));
-choose(0);
-const modal = document.querySelector('dialog');
-for (const shot of document.querySelectorAll('.shot')) {
-  shot.onclick = () => {
-    const img = shot.querySelector('img');
-    if (!modal.showModal) return window.open(img.src,'_blank','noopener');
-    modal.querySelector('img').src = img.src;
-    modal.querySelector('img').alt = img.alt;
-    modal.showModal();
-  };
-}
-modal.onclick = () => modal.close();
 const platforms = {'aarch64-apple-darwin':'macOS · Apple silicon','x86_64-apple-darwin':'macOS · Intel','x86_64-unknown-linux-gnu':'Linux · x86_64'};
 const systems = {
   'aarch64-apple-darwin':['macos','aarch64'],
@@ -71,29 +29,30 @@ function available(entry,product,os,arch) {
     entry.notes===releases+'v'+entry.version && typeof entry.minimum_os==='string' && entry.minimum_os.trim() &&
     Number.isSafeInteger(entry.staging_bytes) && entry.staging_bytes>0;
 }
-function showProduct(title,entries) {
-  const section=element('article','');
-  const product=title.toLowerCase();
-  section.append(element('h3',title));
-  if (!entries.length) section.append(element('span','No stable package for this platform.'));
+function showProduct(product,entries) {
+  if (product!=='venture') {
+    $(product).querySelector('.status').textContent=entries.length?'Available in Venture':'';
+    return;
+  }
+  if (!entries.length) return;
+  const details=element('details','');
+  details.append(element('summary','Download details'));
+  const formats={deb:'Debian package',run:'Per-user installer',dmg:'Disk image'};
+  const primary=entries.find(e=>e.format==='run') || entries[0];
   for (const entry of entries) {
     const row=element('div','');
     row.className='package';
-    const formats={deb:'Debian package',run:'Per-user installer',dmg:'Disk image'};
-    if (product==='venture') {
-      const button=element('a','Download Venture · '+formats[entry.format]+' ↓',entry.mirror_url);
-      button.className='cta';
-      row.append(button);
-    } else {
-      row.append(element('span','Available in Venture → Applications'));
-    }
-    row.append(element('span','v'+entry.version+' · '+size(entry.bytes)+' · Requires '+
-      (entry.os==='macos'?'macOS ':'')+entry.minimum_os+
+    const button=element('a',entry===primary?'Download Venture':'Download .deb',entry.mirror_url);
+    button.className='cta';
+    if (entry===primary) $('products').append(button);
+    else row.append(button);
+    row.append(element('span',formats[entry.format]+' · v'+entry.version+' · '+size(entry.bytes)),
+      element('span','Requires '+(entry.os==='macos'?'macOS ':'')+entry.minimum_os+
       ' · Staging space '+size(entry.staging_bytes)),
-      element('a','Release notes ↗',entry.notes),element('code','SHA-256  '+entry.sha256));
-    section.append(row);
+      element('a','Release notes',entry.notes),element('code','SHA-256  '+entry.sha256));
+    details.append(row);
   }
-  $('products').append(section);
+  $('products').append(details);
 }
 function showDesktop(data,selected) {
   if (data?.format!==1 || !/^v\d+\.\d+\.\d+$/.test(data.tag) || !Array.isArray(data.packages)) return;
@@ -101,30 +60,37 @@ function showDesktop(data,selected) {
     if (!verifiedFields(entry) || entry.target!==selected || !/^Fleetworks-[A-Za-z0-9._-]+$/.test(entry.name)) continue;
     const row=element('div','');
     row.className='package';
-    row.append(element('a','Fleetworks Desktop '+data.tag+' · '+platforms[selected]+' · '+size(entry.bytes)+' ↓',
-      mirror+data.tag+'/'+entry.name),element('a','Release notes ↗',releases+data.tag),
+    row.append(element('a','Fleetworks Desktop '+data.tag+' · '+platforms[selected]+' · '+size(entry.bytes)+'',
+      mirror+data.tag+'/'+entry.name),element('a','Release notes',releases+data.tag),
       element('code','SHA-256  '+entry.sha256));
-    $('packages').append(row);
-    $('combined').textContent='Combined desktop archive. Includes the workstation and apps together and may be unsigned.';
+    let details=$('combined').querySelector('details');
+    if (!details) {
+      details=element('details','');
+      details.append(element('summary','Combined desktop archive'),element('span','May be unsigned.'));
+      $('combined').append(details);
+    }
+    details.append(row);
   }
 }
 function renderDownloads(feed,desktop) {
   const selected=$('platform').value;
-  for (const id of ['products','combined','packages']) $(id).textContent='';
+  for (const id of ['products','combined']) $(id).replaceChildren();
+  for (const status of document.querySelectorAll('.status')) status.textContent='';
+  $('fallback').hidden=false;
   if (!Object.hasOwn(systems,selected)) {
-    $('availability').textContent='Choose your operating system and processor to see stable packages.';
+    $('availability').textContent='For macOS and Linux';
     return;
   }
   const fresh=feed?.format===3 && feed.channel==='stable' && Array.isArray(feed.packages) &&
     (!feed.packages.length || Date.parse(feed.expires)>Date.now());
-  $('availability').textContent=fresh ? 'Stable packages for '+platforms[selected]+'.' :
-    'Standalone availability could not be verified. Check project releases or try again later.';
   if (fresh) {
-    for (const [,title] of products) {
-      const entries=feed.packages.filter(entry=>available(entry,title.toLowerCase(),...systems[selected]));
-      showProduct(title,entries);
+    for (const product of ['venture','vigil','bbk']) {
+      showProduct(product,feed.packages.filter(entry=>available(entry,product,...systems[selected])));
     }
   }
+  const ready=!!$('products').querySelector('a');
+  $('fallback').hidden=ready;
+  $('availability').textContent=ready?'':fresh?'No stable installer yet.':'Installer could not be verified.';
   showDesktop(desktop,selected);
 }
 async function listing(name) {
@@ -152,3 +118,35 @@ async function downloads() {
   }
 }
 if (location.protocol!=='file:') downloads();
+
+// Static stars and the cyan limb of the Fleetworks orbit. No animation loop.
+function sky() {
+  const canvas=document.querySelector('canvas');
+  const ctx=canvas.getContext('2d');
+  if (!ctx) return;
+  const w=canvas.clientWidth,h=canvas.clientHeight;
+  const scale=Math.min(devicePixelRatio,2);
+  canvas.width=w*scale;
+  canvas.height=h*scale;
+  ctx.scale(scale,scale);
+  const radius=Math.max(w*1.4,h*1.2);
+  const center=h*.855+radius;
+  const glow=ctx.createRadialGradient(w/2,center,0,w/2,center,radius+h);
+  for (const [offset,color] of [[-radius,'#060709'],[-80,'#060709'],[-12,'#091720'],[-2,'#164657'],[0,'#b2faff'],[2,'#46cbd9'],[12,'#22768c'],[55,'#113849'],[160,'#0b1c29'],[h*.72,'#070b11'],[h,'#060709']]) {
+    glow.addColorStop((radius+offset)/(radius+h),color);
+  }
+  ctx.fillStyle=glow;
+  ctx.fillRect(0,0,w,h);
+  let seed=71;
+  const rand=()=>((seed=Math.imul(seed,1664525)+1013904223>>>0)/4294967296);
+  for (let i=0;i<w*h/660;i++) {
+    const x=rand()*w,y=rand()*h;
+    if (Math.hypot(x-w/2,y-center)<radius) continue;
+    ctx.fillStyle=rand()<.14?'#edc482':'#e1f5ff';
+    ctx.globalAlpha=.15+.7*rand();
+    ctx.beginPath();
+    ctx.arc(x,y,.28+Math.pow(rand(),6)*1.05,0,2*Math.PI);
+    ctx.fill();
+  }
+}
+new ResizeObserver(sky).observe($('download'));
