@@ -3,6 +3,11 @@ on:
   push:
     branches: [master, main]
   workflow_dispatch:
+    inputs:
+      redeploy:
+        description: Restore Pages from the latest unexpired checkpoints without contacting engineering
+        type: boolean
+        default: false
   schedule:
     - cron: '21 */4 * * *'
 permissions:
@@ -21,11 +26,16 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
       - run: |
+          python3 -m pip install -r scripts/requirements.txt
           node --check site/site.js
           python3 -m unittest discover -s scripts
-      - name: Verify and mirror stable Fleetworks desktop releases
+      - name: Verify desktop releases and authenticated product feeds
         env:
+          REDEPLOY: ${{ inputs.redeploy }}
           GH_TOKEN: ${{ github.token }}
         run: python3 scripts/distribute.py
       - uses: actions/upload-pages-artifact@v3

@@ -11,3 +11,14 @@ nav a+a,footer a+a{margin-left:24px}
 .switch button+button{margin-left:8px}
 #views button{margin:0 7px 7px 0}
 @media(max-width:640px){footer a+a{margin:10px 14px 0 0}nav a+a{margin-left:6px}.hero .cta span{display:none}}
+.picker{display:flex;align-items:center;flex-wrap:wrap;gap:14px;margin-top:32px}
+.picker select{background:#0e2029;color:#effafa;font:inherit;border:1px solid #49636e;border-radius:8px;padding:10px 14px;max-width:100%}
+.picker select:focus-visible{outline:2px solid #ffc86b;outline-offset:4px}
+#products article{border:1px solid #29444a;padding:22px 28px;border-radius:14px;margin:12px 0;background:linear-gradient(125deg,#10232d,#091014);color:#afc3cd}
+#products h3{margin:0 0 8px;color:#effafa;font-size:28px}
+.package{display:flex;align-items:center;gap:12px 20px;flex-wrap:wrap}
+.package code{flex-basis:100%;min-width:0}
+.package:last-child{border-bottom:0;padding-bottom:0}
+.package a.cta:hover{color:#041c20}
+#combined:not(:empty){margin-top:40px}
+@media(max-width:640px){#products article{padding:18px}.package a.cta{font-size:14px}}

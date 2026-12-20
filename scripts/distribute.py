@@ -1,22 +1,20 @@
-"""Pull only stable native desktop archives from the Fleetworks release publisher."""
+"""Mirror the combined desktop and independently authenticated product channels."""
 import hashlib
 import json
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import tempfile
+
+from products import inventory as product_inventory, require
 
 UPSTREAM = 'xxxcess/argos-osint'
 DEST = 'xxxcess/noziro'
 MAC = ('aarch64-apple-darwin', 'x86_64-apple-darwin')
 LINUX = 'x86_64-unknown-linux-gnu'
 CATALOG = Path('site/catalog/index.json')
-
-
-def require(condition, message):
-    if not condition:
-        raise ValueError(message)
 
 
 def gh(*args):
@@ -95,17 +93,227 @@ def catalog(release):
     return data
 
 
+def releases(repo):
+    page = 1
+    while True:
+        batch = api(f'repos/{repo}/releases?per_page=100&page={page}')
+        yield from batch
+        if len(batch) < 100:
+            break
+        page += 1
+
+
 def stable(repo):
-    releases = api('repos/'+repo+'/releases?per_page=100')
-    return [r for r in releases if not r['draft'] and not r['prerelease']
-            and re.fullmatch(r'v[0-9]+\.[0-9]+\.[0-9]+', r['tag_name'])]
+    eligible = [r for r in releases(repo) if not r['draft'] and not r['prerelease']
+                and re.fullmatch(r'v[0-9]+\.[0-9]+\.[0-9]+', r['tag_name'])]
+    return sorted(eligible, key=lambda r: tuple(map(int, r['tag_name'][1:].split('.'))), reverse=True)
+
+
+def identities(release):
+    files = {a['name']: (a['digest'], a['size']) for a in release['assets']}
+    require(len(files) == len(release['assets']), 'Duplicate release asset')
+    return files
+
+
+def publish(folder, tag, title, notes, preview=False, *, immutable=False):
+    """Resume only byte-identical drafts. Public tags are never edited."""
+    files = {p.name: ('sha256:' + digest(p), p.stat().st_size) for p in folder.iterdir()}
+    require(files, 'No assets')
+
+    def lookup():
+        return next((r for r in releases(DEST) if r['tag_name'] == tag), None)
+
+    draft = lookup()
+    if draft is None:
+        gh('release', 'create', tag, '--repo', DEST, '--target', os.environ['GITHUB_SHA'],
+           '--draft', '--title', title, '--notes', notes,
+           *(['--prerelease'] if preview else []), *sorted(folder.iterdir()))
+    else:
+        current = identities(draft)
+        require(draft['prerelease'] is preview and current.items() <= files.items(),
+                'Conflicting release ' + tag)
+        if not draft['draft']:
+            require(current == files and (not immutable or draft.get('immutable') is True),
+                    'Incomplete or mutable public release ' + tag)
+            return
+        missing = sorted(files.keys() - current.keys())
+        if missing:
+            gh('release', 'upload', tag, '--repo', DEST, *(folder / name for name in missing))
+    draft = lookup()
+    require(draft and draft['draft'] and draft['prerelease'] is preview and
+            identities(draft) == files, 'Upload mismatch ' + tag)
+    gh('release', 'edit', tag, '--repo', DEST, '--draft=false')
+    published = lookup()
+    require(published and not published['draft'] and published['prerelease'] is preview
+            and identities(published) == files and (not immutable or published.get('immutable') is True),
+            'Publication mismatch or mutable release ' + tag)
+
+
+def restore(channel, cache, previous):
+    """Rebuild the TUF client's rollback state even on a fresh hosted runner."""
+    prefix = 'catalog-' + channel + '-'
+    records = [r for r in releases(DEST) if not r['draft']
+               and re.fullmatch(prefix + r'[1-9][0-9]*', r['tag_name'])]
+    if not records:
+        return None
+    record = max(records, key=lambda r: int(r['tag_name'][len(prefix):]))
+    require(record.get('immutable') is True, 'Mutable metadata checkpoint')
+    files = identities(record)
+    roles = {'products.json', 'timestamp.json', 'targets.json', 'snapshot.json'}
+    require(roles <= files.keys() and all(re.fullmatch(r'[1-9][0-9]*\.root\.json', name)
+                                       for name in files.keys() - roles), 'Invalid metadata archive')
+    previous.mkdir()
+    fetch(DEST, record['tag_name'], previous, sorted(files))
+    for name, identity in files.items():
+        path = previous / name
+        require(('sha256:' + digest(path), path.stat().st_size) == identity, 'Archive digest mismatch')
+        if name != 'products.json':
+            folder = cache / 'root_history' if name.endswith('.root.json') else cache
+            folder.mkdir(exist_ok=True)
+            shutil.copyfile(path, folder / name)
+    require(prefix + str(signed(previous / 'timestamp.json')['version']) == record['tag_name'],
+            'Mismatched checkpoint')
+    data = json.loads((previous / 'products.json').read_text())
+    product_inventory(data, channel)
+    return data
+
+
+def signed(path):
+    return json.loads(path.read_text())['signed']
+
+
+def authenticate(channel, root, cache, checkpoint, previous, fetcher=None):
+    from tuf.ngclient import Updater
+
+    base = 'https://xxxcess.github.io/argos-osint/tuf/' + channel + '/'
+    updater = Updater(str(cache), base + 'metadata/', target_base_url=base + 'targets/',
+                      bootstrap=root.read_bytes(), fetcher=fetcher)
+    updater.refresh()
+    listing = updater.get_targetinfo('products.json')
+    require(listing is not None and listing.length <= 1024 * 1024
+            and set(listing.hashes) == {'sha256'}, 'Missing or invalid inventory target')
+    checkpoint.mkdir()
+    path = checkpoint / 'products.json'
+    updater.download_target(listing, str(path))
+    for role in ('targets', 'timestamp', 'snapshot'):
+        current = cache / (role + '.json')
+        prior = previous / current.name
+        if prior.exists():
+            before, after = signed(prior)['version'], signed(current)['version']
+            require(after > before or (after == before and digest(prior) == digest(current)),
+                    'Metadata rollback or conflict')
+        shutil.copyfile(current, checkpoint / current.name)
+    require(not signed(cache / 'targets.json').get('delegations'), 'Top-level suite targets required')
+    # Only export roots the verifier actually traversed.
+    start, end = signed(root)['version'], signed(cache / 'root.json')['version']
+    for number in range(start, end + 1):
+        name = f'{number}.root.json'
+        shutil.copyfile(cache / 'root_history' / name, checkpoint / name)
+    return updater, json.loads(path.read_text())
+
+
+def render_feed(checkpoint, site, channel, packages):
+    metadata = site / 'tuf' / channel / 'metadata'
+    targets = metadata.parent / 'targets'
+    metadata.mkdir(parents=True)
+    targets.mkdir()
+    expires = []
+    for path in checkpoint.iterdir():
+        if path.name == 'products.json':
+            shutil.copyfile(path, targets / path.name)
+            shutil.copyfile(path, targets / (digest(path) + '.' + path.name))
+            continue
+        role = signed(path)
+        if path.name in ('snapshot.json', 'targets.json'):
+            shutil.copyfile(path, metadata / (str(role['version']) + '.' + path.name))
+        shutil.copyfile(path, metadata / path.name)
+        if not path.name.endswith('.root.json'):
+            expires.append(role['expires'])
+    root = max(checkpoint.glob('*.root.json'), key=lambda p: int(p.name.split('.')[0]))
+    expires.append(signed(root)['expires'])
+    shutil.copyfile(root, metadata / 'root.json')
+    display = dict(format=3, channel=channel, expires=min(expires), packages=packages)
+    name = 'products.json' if channel == 'stable' else 'products-' + channel + '.json'
+    (site / 'catalog' / name).write_text(json.dumps(display, indent=2) + '\n')
+
+
+def checkpoint_fetcher(previous):
+    """Run the same TUF verifier over the last deployment without upstream access."""
+    from tuf.api.exceptions import DownloadHTTPError
+    from tuf.ngclient.fetcher import FetcherInterface
+
+    class Checkpoint(FetcherInterface):
+        def _fetch(self, url):
+            name = url.rsplit('/', 1)[-1]
+            if name == 'timestamp.json':
+                yield (previous / name).read_bytes()
+            elif re.fullmatch(r'(?:[0-9a-f]{64}\.)?products\.json', name):
+                yield (previous / 'products.json').read_bytes()
+            else:
+                raise DownloadHTTPError('Missing from checkpoint', 404)
+
+    return Checkpoint()
+
+
+def mirror(channel, root, folder, site, fetcher=None, *, redeploy=False):
+    cache, previous, checkpoint = folder / 'cache', folder / 'previous', folder / 'checkpoint'
+    cache.mkdir()
+    prior = restore(channel, cache, previous)
+    if redeploy:
+        require(prior, 'No checkpoint for ' + channel)
+        fetcher = checkpoint_fetcher(previous)
+    updater, data = authenticate(channel, root, cache, checkpoint, previous, fetcher)
+    groups = product_inventory(data, channel, prior)
+    upstream = {} if redeploy else {r['tag_name']: r for r in releases(UPSTREAM) if not r['draft']}
+    destination = {r['tag_name']: r for r in releases(DEST) if not r['draft']}
+    preview = channel != 'stable'
+    jobs = []
+    packages = []
+    for product, group in groups.items():
+        first = next(iter(group.values()))
+        source = 'v' + first['version']
+        tag = product + '-' + source
+        expected = {}
+        for item in group.values():
+            name = item['signature']
+            target = updater.get_targetinfo(name)
+            require(target is not None and target.length == item['bytes']
+                    and target.hashes == {'sha256': item['sha256']}, 'Untrusted package ' + name)
+            expected[name] = ('sha256:' + item['sha256'], item['bytes'])
+            packages.append(dict(item, mirror_url=f'https://github.com/{DEST}/releases/download/{tag}/{name}'))
+        if tag in destination:
+            require(destination[tag]['prerelease'] is preview and destination[tag].get('immutable') is True
+                    and identities(destination[tag]) == expected,
+                    'Conflicting published package ' + tag)
+            continue
+        require(source in upstream and upstream[source]['prerelease'] is preview
+                and expected.items() <= identities(upstream[source]).items(), 'Missing release assets')
+        require(api(f'repos/{UPSTREAM}/commits/{source}')['sha'] == first['revision'],
+                'Engineering release tag mismatch')
+        stage = folder / product
+        stage.mkdir()
+        fetch(UPSTREAM, source, stage, sorted(expected))
+        require({p.name for p in stage.iterdir()} == expected.keys(), 'Unexpected download set')
+        for name in expected:
+            with (stage / name).open('rb') as stream:
+                updater.get_targetinfo(name).verify_length_and_hashes(stream)
+        jobs.append((stage, tag, f'Fleetworks {product} {source}', first['notes'], preview))
+    # Finish validating all bytes before publishing. A partially published set is
+    # harmless until the authenticated checkpoint and Pages deployment succeed.
+    for job in jobs:
+        publish(*job, immutable=True)
+    tag = 'catalog-' + channel + '-' + str(signed(checkpoint / 'timestamp.json')['version'])
+    if not redeploy:
+        publish(checkpoint, tag, 'Fleetworks ' + channel + ' metadata', 'Verified TUF checkpoint.', True, immutable=True)
+    render_feed(checkpoint, site, channel, packages)
 
 
 def main():
     require(os.environ['GITHUB_REPOSITORY'] == DEST, 'Wrong repository')
+    redeploy = os.environ.get('REDEPLOY') == 'true'
     previous = next(iter(stable(DEST)), None)
     last = catalog(previous)
-    for release in stable(UPSTREAM):
+    for release in ([] if redeploy else stable(UPSTREAM)):
         tag = release['tag_name']
         if previous and tuple(map(int, tag[1:].split('.'))) <= tuple(map(int, last['tag'][1:].split('.'))):
             break
@@ -125,18 +333,20 @@ def main():
             data = dict(format=1, tag=tag, revision=inventory['plan']['head'], packages=packages)
             (folder/'desktop.json').write_text(json.dumps(data, indent=2)+'\n')
             source = 'https://github.com/'+UPSTREAM+'/releases/tag/'+tag
-            gh('release', 'create', tag, '--repo', DEST, '--target', os.environ['GITHUB_SHA'],
-               '--draft', '--title', 'Fleetworks Desktop '+tag,
-               '--notes', 'Combined macOS and/or Linux desktop archives. These may be unsigned. '
-               'See the [original release]('+source+') for notes and the full source inventory.',
-               *sorted(folder.iterdir()))
-            draft = next(
-                r for r in api('repos/'+DEST+'/releases?per_page=100') if r['tag_name']==tag and r['draft'])
-            remote = {a['name']:a['digest'] for a in draft['assets']}
-            require(remote == {p.name:'sha256:'+digest(p) for p in folder.iterdir()}, 'Upload mismatch')
-            gh('release', 'edit', tag, '--repo', DEST, '--draft=false')
+            publish(folder, tag, 'Fleetworks Desktop '+tag,
+                    'Combined macOS and/or Linux desktop archives. These may be unsigned. '
+                    'See the [original release]('+source+') for notes and the full source inventory.')
             last = data
             break
+    for channel in ('stable', 'dev', 'nightly'):
+        root = Path('trust') / (channel + '.root.json')
+        if root.exists():
+            with tempfile.TemporaryDirectory() as tmp:
+                mirror(channel, root, Path(tmp), CATALOG.parent.parent, redeploy=redeploy)
+        else:
+            prefix = 'catalog-' + channel + '-'
+            require(not any(r['tag_name'].startswith(prefix) for r in releases(DEST)),
+                    'Missing pinned root for existing channel ' + channel)
     CATALOG.write_text(json.dumps(last, indent=2)+'\n')
     print('Public desktop catalog:', last.get('tag','no stable native inventory'))
 
