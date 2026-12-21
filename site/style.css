@@ -33,7 +33,7 @@ footer{border-top:1px solid #ffffff24;color:var(--muted);justify-content:space-b
   background:currentColor;
   mask:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 20 20'%3E%3Cpath d='M10 2v15m-6-6 6 6 6-6' fill='none' stroke='black' stroke-width='2'/%3E%3C/svg%3E") center/contain no-repeat
 }
-#fallback::after,.source::after,footer a:last-child::after,#changes a::after{transform:rotate(-135deg)}
+.source::after,footer a:last-child::after,#changes a::after{transform:rotate(-135deg)}
 
 .picker{display:flex;align-items:center;position:relative;min-width:0;isolation:isolate}
 select{width:100%;min-width:0;height:48px;padding:0 28px 0 38px;appearance:none;border:none;background:transparent;color:white;font-size:14px}
@@ -94,6 +94,10 @@ option{color:white;background:#0c101a}
   .actions .cta{border-radius:3px 3px 0 0}
   .actions::before{top:100px}
 }
+.actions:has(#fallback[hidden]):has(#products:empty) .picker{
+  grid-column:1/-1;justify-self:center;width:min(100%,265px);border-radius:11px 11px 0 0
+}
+.actions:has(#fallback[hidden]):has(#products:empty)::before{top:47px}
 .hero:has(details[open]){top:0}
 @media(max-height:560px){.hero{top:12px}.hero .mark{margin-bottom:0;width:64px}.orbit{margin-bottom:14px}}
 @media(prefers-reduced-motion:no-preference){
