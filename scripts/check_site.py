@@ -14,12 +14,19 @@ INTEL = 'x86_64-apple-darwin'
 LINUX = 'x86_64-unknown-linux-gnu'
 
 
+def single(target, number):
+    record = preview(number)
+    record['packages'] = [item for item in record['packages'] if item['target'] == target]
+    return record
+
+
 def check(browser, width, height):
     page = browser.new_page(viewport={'width': width, 'height': height}, reduced_motion='reduce')
     errors = []
     page.on('pageerror', lambda error: errors.append(str(error)))
     feed = dict(format=3, channel='stable', expires='2099-01-01T00:00:00Z', packages=[])
     suite = dict(format=1, packages=[])
+    singles = dict(format=1, platforms={})
     desktop = dict(format=1, tag='v2.0.0', packages=[dict(
         name='Fleetworks-desktop.zip', bytes=512, target=MAC, sha256='a'*64)])
 
@@ -29,6 +36,8 @@ def check(browser, width, height):
             request.fulfill(json=feed)
         elif path == 'catalog/venture-nightly.json':
             request.fulfill(json=suite)
+        elif path == 'catalog/venture-platforms.json':
+            request.fulfill(json=singles)
         elif path == 'catalog/index.json':
             request.fulfill(json=desktop)
         elif request.request.url.startswith(BASE) and (SITE / path).is_file():
@@ -150,6 +159,63 @@ def check(browser, width, height):
     platform()
     assert 'Preview 2054' in page.inner_text('#availability')
     suite.update(preview())
+    def check_preview(target, record, combined=False):
+        page.select_option('#platform', target)
+        tag = ('venture-suite-v' if combined else f'venture-platform-{target}-v') + record['version']
+        archive = next(item for item in record['packages'] if item['target'] == target)
+        assert fallback.get_attribute('href') == (
+            f"https://github.com/xxxcess/argos-osint/releases/download/{tag}/{archive['name']}")
+        assert archive['sha256'] in page.text_content('#combined')
+        page.locator('.orbit').click()
+        assert page.locator('#changes article a').get_attribute('href').endswith('/' + tag)
+        assert page.locator('.builds button').first.get_attribute('aria-pressed') == 'true'
+        assert page.locator('.builds button').count() == 3
+        fits()
+        page.keyboard.press('Escape')
+
+    # Numeric ordering, independent targets, and a newer combined fallback.
+    entries = singles['platforms']
+    entries.update({MAC: single(MAC, 9), INTEL: single(INTEL, 6), LINUX: single(LINUX, 10)})
+    entries[LINUX]['published_at'] = '2026-12-22T18:00:00Z'
+    platform()
+    check_preview(MAC, entries[MAC])
+    check_preview(INTEL, suite, combined=True)
+    check_preview(LINUX, entries[LINUX])
+    page.select_option('#platform', '')
+    assert fallback.is_hidden() and page.get_by_text('View releases').count() == 0
+    page.locator('#history').click()
+    assert page.locator('.builds button').first.inner_text() == 'Nightly 10'
+    assert page.locator('#changes time').inner_text().lower() == '22 dec 2026'
+    assert page.locator('#changes article a').get_attribute('href').endswith(
+        f"/venture-platform-{LINUX}-v" + entries[LINUX]['version'])
+    page.keyboard.press('Escape')
+
+    # A mismatched target, invalid checksum, or broken envelope must never
+    # introduce an unrelated download or suppress other valid platforms.
+    entries[MAC] = single(INTEL, 12)
+    entries[INTEL] = single(INTEL, 11)
+    entries[INTEL]['packages'][0]['sha256'] = 'bad'
+    platform()
+    check_preview(MAC, suite, combined=True)
+    check_preview(INTEL, suite, combined=True)
+    check_preview(LINUX, entries[LINUX])
+    singles['format'] = 2
+    platform()
+    check_preview(LINUX, suite, combined=True)
+    singles['format'] = 1
+    suite.clear()
+    entries[MAC] = preview(13)  # Single-platform records cannot contain a full suite.
+    del entries[INTEL]
+    platform()
+    for target in (MAC, INTEL):
+        page.select_option('#platform', target)
+        assert 'Preview 2054' in page.inner_text('#availability')
+        page.locator('.orbit').click()
+        assert '/fleetworks-nightly-v' in page.locator('#changes article a').get_attribute('href')
+        page.keyboard.press('Escape')
+    check_preview(LINUX, entries[LINUX])
+    suite.update(preview())
+    entries[MAC] = single(MAC, 9)
     desktop.update(saved)
     # Companion entries must never appear as desktop downloads.
     feed['packages'] = (packages('venture')

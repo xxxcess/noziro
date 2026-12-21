@@ -2,6 +2,7 @@
 import argparse
 from datetime import datetime
 import hashlib
+from http.client import HTTPException
 import json
 from pathlib import Path
 import re
@@ -18,6 +19,8 @@ WORKFLOW = 'venture-nightly.yml'
 TARGETS = {'aarch64-apple-darwin': 'dmg', 'x86_64-apple-darwin': 'dmg', 'x86_64-unknown-linux-gnu': 'run'}
 CATALOG = Path('site/catalog/venture-nightly.json')
 LIVE = 'https://xxxcess.github.io/noziro/catalog/venture-nightly.json'
+PLATFORMS = CATALOG.with_name('venture-platforms.json')
+LIVE_PLATFORMS = LIVE.rsplit('/', 1)[0] + '/' + PLATFORMS.name
 EMPTY = {'format': 1, 'packages': []}
 
 
@@ -41,27 +44,30 @@ def build(value):
     return version(value, 'nightly')[-1]
 
 
-def validate(data):
+def validate(data, target=None):
     number = build(data['version'])
-    require(data['format'] == 1 and data['channel'] == 'nightly'
+    require(type(data['format']) is int and data['format'] == 1 and data['channel'] == 'nightly'
             and data['version'].endswith('.g' + data['revision'])
             and re.fullmatch('[a-f0-9]{40}', data['revision']), 'Invalid nightly identity')
     packages = data['packages']
-    require(len(packages) == len(TARGETS) and {p['target'] for p in packages} == TARGETS.keys(),
+    expected = {target} if target else TARGETS.keys()
+    require(isinstance(packages, list) and len(packages) == len(expected)
+            and {p['target'] for p in packages} == expected,
             'Incomplete Venture suite')
     for item in packages:
-        target = item['target']
-        name = f"Venture-{data['version']}-{target}.{TARGETS[target]}"
+        triple = item['target']
+        name = f"Venture-{data['version']}-{triple}.{TARGETS[triple]}"
         require(item['name'] == name and type(item['bytes']) is int and 0 < item['bytes'] <= 2**31
                 and re.fullmatch('[a-f0-9]{64}', item['sha256']), 'Invalid Venture archive')
     return number
 
 
-def successful_runs(revision):
+def workflow_runs(revision, target):
     # The workflow lives on nightly and may not exist on the default branch.
     page = 1
     while True:
-        runs = remote(API + '/actions/runs?event=push&branch=nightly&status=success&head_sha='
+        status = '' if target else '&status=success'
+        runs = remote(API + f'/actions/runs?event=push&branch=nightly{status}&head_sha='
                       + revision + f'&per_page=100&page={page}')['workflow_runs']
         yield from runs
         if len(runs) < 100:
@@ -69,9 +75,35 @@ def successful_runs(revision):
         page += 1
 
 
-def verify(tag, previous=EMPTY):
-    require(tag.startswith(PREFIX), 'Expected Venture suite tag')
-    value = tag[len(PREFIX):]
+def published(run, target):
+    if not target:
+        return run['conclusion'] == 'success'
+    if run['name'] != 'Venture Nightly':
+        return False
+    # Sibling jobs can still be running, or have failed. GitHub returns the
+    # latest execution of each job by default, including on selective retries.
+    expected = 'Publish / ' + target
+    page = 1
+    while True:
+        jobs = remote(API + f"/actions/runs/{run['id']}/jobs?per_page=100&page={page}")['jobs']
+        for job in jobs:
+            if (job['name'] == expected or job['name'].endswith(' / ' + expected)) and (
+                    job['run_id'] == run['id'] and job['head_sha'] == run['head_sha']
+                    and job['status'] == 'completed' and job['conclusion'] == 'success'):
+                return True
+        if len(jobs) < 100:
+            return False
+        page += 1
+
+
+def prefix(target):
+    return f'venture-platform-{target}-v' if target else PREFIX
+
+
+def verify(tag, previous=EMPTY, target=None):
+    require(target is None or target in TARGETS, 'Unknown platform')
+    require(tag.startswith(prefix(target)), 'Expected Venture suite tag')
+    value = tag[len(prefix(target)):]
     number = build(value)
     release = remote(API + '/releases/tags/' + tag)
     require(release['tag_name'] == tag and release['draft'] is False and release['prerelease'] is True
@@ -79,23 +111,27 @@ def verify(tag, previous=EMPTY):
             'Expected published Actions prerelease')
     assets = {a['name']: a for a in release['assets']}
     require(len(assets) == len(release['assets']) and 'suite.json' in assets, 'Missing or duplicate suite assets')
+    if target:
+        require(all(a['state'] == 'uploaded' and a['uploader']['login'] == 'github-actions[bot]'
+                    for a in assets.values()), 'Expected published Actions assets')
     base = DOWNLOAD + tag + '/'
     raw = read(base + 'suite.json', 64 * 1024)
     require(assets['suite.json']['digest'] == 'sha256:' + hashlib.sha256(raw).hexdigest()
             and assets['suite.json']['size'] == len(raw), 'Suite manifest mismatch')
     data = json.loads(raw)
-    require(validate(data) == number and data['version'] == value, 'Wrong preview version')
+    require(validate(data, target) == number and data['version'] == value, 'Wrong preview version')
     revision = data['revision']
     require(remote(API + '/commits/' + tag)['sha'] == revision, 'Wrong release revision')
     require(any(run['head_sha'] == revision and run['head_branch'] == 'nightly'
                 and run['path'] == '.github/workflows/' + WORKFLOW and run['run_number'] == number
-                and run['event'] == 'push' and run['conclusion'] == 'success'
+                and run['event'] == 'push'
                 and (run['head_repository'] or {}).get('full_name') == REPO
-                for run in successful_runs(revision)), 'No successful Nightly suite workflow')
+                and published(run, target)
+                for run in workflow_runs(revision, target)), 'No successful Nightly publication')
     record = dict(format=1, channel='nightly', version=value, revision=revision,
                   published_at=release['published_at'], packages=data['packages'])
-    datetime.fromisoformat(record['published_at'])
-    newer(record, previous)
+    check_timestamp(record, target)
+    newer(record, previous, target)
     for item in record['packages']:
         name = item['name']
         asset = assets.get(name)
@@ -106,10 +142,19 @@ def verify(tag, previous=EMPTY):
     return record
 
 
-def newer(candidate, prior):
+def check_timestamp(record, target):
+    timestamp = record['published_at']
+    datetime.fromisoformat(timestamp)
+    if target:
+        require(re.fullmatch(r'\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z', timestamp),
+                'Invalid platform publication time')
+
+
+def newer(candidate, prior, target=None):
     if not prior['packages']:
         return candidate
-    require(candidate == prior or validate(candidate) > validate(prior), 'Refusing preview rollback or conflict')
+    require(candidate == prior or validate(candidate, target) > validate(prior, target),
+            'Refusing preview rollback or conflict')
     return candidate
 
 
@@ -150,8 +195,72 @@ def sync(path, releases, redeploy=False):
     write(path, previous)
 
 
+def latest_platforms(path):
+    # Recover independently from Pages even if this checkout has no pins yet.
+    catalogs = [json.loads(path.read_text())] if path.is_file() else []
+    try:
+        catalogs.append(remote(LIVE_PLATFORMS))
+    except HTTPError as error:
+        if error.code != 404:
+            raise
+    result = {}
+    for catalog in catalogs:
+        require(type(catalog['format']) is int and catalog['format'] == 1
+                and isinstance(catalog['platforms'], dict), 'Invalid platform catalog')
+        for target, record in catalog['platforms'].items():
+            require(target in TARGETS, 'Unknown platform')
+            number = validate(record, target)
+            check_timestamp(record, target)
+            if target not in result or number >= validate(result[target], target):
+                result[target] = newer(record, result.get(target, EMPTY), target)
+    return dict(format=1, platforms=result)
+
+
+def sync_platforms(path, releases, redeploy=False):
+    catalog = latest_platforms(path)
+    platforms = catalog['platforms']
+    if redeploy:
+        return write(path, catalog)
+    releases = tuple(releases)
+    for target in TARGETS:
+        previous = platforms.get(target, EMPTY)
+        floor = validate(previous, target) if previous != EMPTY else 0
+        candidates = {}
+        for release in releases:
+            tag = release['tag_name']
+            if not tag.startswith(prefix(target)) or release['draft'] or not release['prerelease']:
+                continue
+            try:
+                number = build(tag[len(prefix(target)):])
+            except ValueError:
+                continue
+            if number > floor:
+                candidates.setdefault(number, set()).add(tag)
+        # An incomplete or damaged release must not suppress a sibling platform.
+        for number in sorted(candidates, reverse=True):
+            tags = candidates[number]
+            try:
+                require(len(tags) == 1, 'Conflicting Nightly builds')
+                platforms[target] = verify(next(iter(tags)), previous, target)
+                break
+            except (ValueError, KeyError, TypeError, OSError, HTTPException, RecursionError) as error:
+                print(f'::warning::Skipped {target} Nightly {number} ({type(error).__name__})')
+    write(path, catalog)
+
+
+def pin(tag):
+    for target in TARGETS:
+        if tag.startswith(prefix(target)):
+            catalog = latest_platforms(PLATFORMS)
+            platforms = catalog['platforms']
+            platforms[target] = verify(tag, platforms.get(target, EMPTY), target)
+            write(PLATFORMS, catalog)
+            return
+    write(CATALOG, verify(tag, latest(CATALOG)))
+
+
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('tag')
     args = parser.parse_args()
-    write(CATALOG, verify(args.tag, latest(CATALOG)))
+    pin(args.tag)
