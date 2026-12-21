@@ -4,6 +4,7 @@ from datetime import datetime
 import hashlib
 from http.client import HTTPException
 import json
+import os
 from pathlib import Path
 import re
 from urllib.error import HTTPError
@@ -25,7 +26,12 @@ EMPTY = {'format': 1, 'packages': []}
 
 
 def read(url, limit=8 << 20):
-    with urlopen(Request(url, headers={'User-Agent': 'Noziro-distribution'}), timeout=60) as response:
+    request = Request(url, headers={'User-Agent': 'Noziro-distribution'})
+    # Shared runners can exhaust GitHub's anonymous API quota. Scope the
+    # workflow credential to the original upstream metadata request only.
+    if url.startswith(API + '/') and (token := os.environ.get('GH_TOKEN')):
+        request.add_unredirected_header('Authorization', 'Bearer ' + token)
+    with urlopen(request, timeout=60) as response:
         body = response.read(limit + 1)
     require(len(body) <= limit, 'Oversized preview metadata')
     return body
