@@ -86,28 +86,52 @@ const nightly2054 = {
     "sha256": "329ac2b005903e23e001635a4e2bf6d73d6d4b2d3c7b47e9ffa799ddb70d2992"
   }
 };
-function showNightly(selected) {
-  const archive=nightly2054[selected];
+function verifiedSuite(data) {
+  if (data?.format!==1 || data.channel!=='nightly' || !Array.isArray(data.packages) ||
+      data.packages.length!==3 || !Number.isFinite(Date.parse(data.published_at))) return null;
+  const match=/^\d+\.\d+\.\d+-nightly\.([1-9]\d*)\.g([0-9a-f]{40})$/.exec(data.version);
+  if (!match || match[2]!==data.revision) return null;
+  const tag='venture-suite-v'+data.version;
+  const archives={};
+  for (const entry of data.packages) {
+    if (!verifiedFields(entry) || !Object.hasOwn(systems,entry.target) || archives[entry.target]) return null;
+    const name='Venture-'+data.version+'-'+entry.target+(entry.target.endsWith('darwin')?'.dmg':'.run');
+    if (entry.name!==name) return null;
+    archives[entry.target]={...entry,url:'https://github.com/xxxcess/argos-osint/releases/download/'+tag+'/'+name};
+  }
+  return {number:match[1],tag,archives,date:new Date(data.published_at)};
+}
+const suitePreview=listing('venture-nightly').then(verifiedSuite);
+function showNightly(selected,suite) {
+  const archive=(suite?.archives || nightly2054)[selected];
   const link=$('fallback');
   link.href=archive.url;
-  link.textContent='Download nightly';
-  $('availability').textContent='Preview 2054 · '+(selected.endsWith('darwin')?'Unsigned ZIP':'TAR.GZ')+' · '+size(archive.bytes);
+  const mac=selected.endsWith('darwin');
+  link.textContent=suite?'Download Venture nightly':'Download nightly';
+  const label=suite?'Suite preview '+suite.number+' · '+(mac?'Unsigned DMG':'Linux installer'):
+    'Preview 2054 · '+(mac?'Unsigned ZIP':'TAR.GZ');
+  $('availability').textContent=label+' · '+size(archive.bytes);
   const details=element('details','');
   const row=element('div','');
   row.className='package';
+  if (suite) row.append(element('span','Venture includes local installers for BBK and Vigil. Open Applications to choose either app.'),
+                        element('a','Suite release notes',releases+suite.tag));
   row.append(element('a','All releases','https://github.com/xxxcess/argos-osint/releases'),
              element('code','SHA-256  '+archive.sha256));
-  const mac=selected.endsWith('darwin');
+  if (suite) {
+    row.append(element('span','BBK works offline. Vigil needs a registered Embedded workstation for observation. Keep your current workstation for Embedded and Assistant.'),
+               element('span',mac?'Open the DMG and drag Venture to Applications.':'Open the .run installer with Python 3 and Tk.'));
+  }
   if (mac) {
     row.append(element('span','Apple has not notarized this preview. If blocked, choose Done.'),
-               element('span','In Terminal, type shasum -a 256 and a space, drag in the original ZIP, then press Return. Compare the result above.'),
-               element('span','Only if it matches and you trust the source, go to System Settings → Privacy & Security → Open Anyway for Fleetworks.'),
+               element('span','In Terminal, type shasum -a 256 and a space, drag in the original '+(suite?'DMG':'ZIP')+', then press Return. Compare the result above.'),
+               element('span','Only if it matches and you trust the source, go to System Settings → Privacy & Security → Open Anyway for '+(suite?'Venture.':'Fleetworks.')),
                element('a','Apple’s guide to opening apps','https://support.apple.com/en-us/102445'));
   }
   details.append(element('summary',mac?'Download details · Opening on Mac':'Download details'),row);
   $('combined').append(details);
 }
-function renderDownloads(feed,desktop) {
+function renderDownloads(feed,desktop,suite) {
   const selected=$('platform').value;
   for (const id of ['products','combined']) $(id).replaceChildren();
   $('fallback').hidden=false;
@@ -127,7 +151,7 @@ function renderDownloads(feed,desktop) {
   $('availability').textContent=ready?'':fresh?'No stable installer yet.':'Installer could not be verified.';
   if (fresh && !feed.packages.length && desktop?.format===1 &&
       Array.isArray(desktop.packages) && !desktop.packages.length) {
-    showNightly(selected);
+    showNightly(selected,suite);
   } else {
     showDesktop(desktop,selected);
   }
@@ -143,8 +167,8 @@ async function downloads() {
   const selector=$('platform');
   if (/Linux x86_64/i.test(navigator.userAgent) && !selector.value) selector.value='x86_64-unknown-linux-gnu';
   $('availability').textContent='Checking stable packages…';
-  const [feed,desktop]=await Promise.all([listing('products'),listing('index')]);
-  selector.onchange=()=>renderDownloads(feed,desktop);
+  const [feed,desktop,suite]=await Promise.all([listing('products'),listing('index'),suitePreview]);
+  selector.onchange=()=>renderDownloads(feed,desktop,suite);
   selector.onchange();
   // A tab can remain open beyond the timestamp's expiration.
   if (Date.parse(feed?.expires)>Date.now()) {

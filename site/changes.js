@@ -1,4 +1,4 @@
-(() => {
+(async () => {
   // Curated desktop changes, newest first. These do not establish installer availability.
   const notes = [
     ['2054','14 Dec 2026','Evidence labels wrap',
@@ -11,6 +11,14 @@
       'Tab navigation reaches Apps again. Workstation panels line up and Studio labels are clearer.',
       '0.7.0-nightly.2006.g3b2d49fdb6a758b747840696e25972754e010052']
   ];
+  const suite=await suitePreview;
+  if(suite){
+    const date=suite.date.toLocaleDateString('en-GB',{timeZone:'UTC',day:'numeric',month:'short',year:'numeric'});
+    notes.pop();
+    notes.unshift([suite.number,date,'Venture suite preview',
+      'Install BBK and Vigil from Applications in Venture. Both apps are packaged locally and open in separate windows.',
+      null]);
+  }
   const scene=document.querySelector('#download');
   const orbit=scene.querySelector('.orbit');
   const changes=document.querySelector('#changes');
@@ -40,7 +48,7 @@
     heading.textContent=title;
     text.textContent=body;
     when.textContent=date;
-    link.href='https://github.com/xxxcess/argos-osint/releases/tag/fleetworks-nightly-v'+version;
+    link.href='https://github.com/xxxcess/argos-osint/releases/tag/'+(version?'fleetworks-nightly-v'+version:suite.tag);
     link.textContent='View release';
     article.replaceChildren(when,heading,text,link);
     if(!still.matches)article.animate([{opacity:.1},{opacity:1}],{duration:400});
