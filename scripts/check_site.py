@@ -85,7 +85,8 @@ def check(browser, width, height):
     assert scene['cyan'] > 100 and scene['red'] == 0 and scene['still'], scene
     page.locator('.orbit').click()
     assert page.locator('#changes').is_visible()
-    assert page.locator('#install').is_hidden()
+    assert page.locator('.hero').evaluate('e => e.inert')
+    assert page.locator('#changes').bounding_box()['y'] == 0
     for button in page.locator('.builds button').all():
         button.click()
         assert button.get_attribute('aria-pressed') == 'true'

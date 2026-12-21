@@ -17,12 +17,13 @@
   const historyButton=document.querySelector('#history');
   const builds=changes.querySelector('.builds');
   const article=changes.querySelector('article');
-  const trail=changes.querySelector('path');
   const still=matchMedia('(prefers-reduced-motion: reduce)');
   const buttons=notes.map(([number],index)=>{
     const button=document.createElement('button');
     button.type='button';
-    button.textContent='Nightly '+number;
+    const label=document.createElement('span');
+    label.textContent='Nightly '+number;
+    button.append(document.createElement('i'),label);
     button.onclick=()=>select(index);
     builds.append(button);
     return button;
@@ -42,34 +43,18 @@
     link.href='https://github.com/xxxcess/argos-osint/releases/tag/fleetworks-nightly-v'+version;
     link.textContent='View release';
     article.replaceChildren(when,heading,text,link);
-    const end=100+index*200;
-    trail.setAttribute('d','M300 0 C300 52 '+(end+(300-end)*.16)+' 35 '+end+' 100');
-    document.dispatchEvent(new CustomEvent('tidechange',{detail:{
-      open:true,offset:builds.clientWidth*(index-1)/3
-    }}));
-    if(still.matches)return;
-    trail.animate([{strokeDasharray:'0 360'},{strokeDasharray:'360 360'}],{duration:600,easing:'ease-out'});
-    article.animate([{opacity:0,transform:'translateY(12px)'},{opacity:1,transform:'none'}],{duration:460});
-    orbit.animate([{filter:'brightness(1.8)'},{filter:'brightness(1)'}],{duration:850});
+    if(!still.matches)article.animate([{opacity:.1},{opacity:1}],{duration:400});
   }
   function toggle(open){
     if(open===!changes.hidden)return;
-    const start=orbit.getBoundingClientRect().top;
     changes.hidden=!open;
-    document.querySelector('#install').hidden=open;
+    scene.querySelector('.hero').inert=open;
     scene.classList.toggle('reading',open);
     orbit.setAttribute('aria-expanded',String(open));
-    orbit.setAttribute('aria-label',open?'Back to downloads':'Open changelog');
     historyButton.textContent=open?'Downloads':'Changelog';
     if(open)select(current);
-    else document.dispatchEvent(new CustomEvent('tidechange',{detail:{open:false,offset:0}}));
-    if(!still.matches){
-      const distance=start-orbit.getBoundingClientRect().top;
-      orbit.animate([{transform:'translateY('+distance+'px)'},{transform:'none'}],
-        {duration:760,easing:'cubic-bezier(.16,.77,.24,1)'});
-    }
-    if(open)buttons[current].focus({preventScroll:true});
-    else orbit.focus({preventScroll:true});
+    (open?buttons[current]:orbit).focus({preventScroll:true});
+    window.scrollTo({top:0,behavior:'instant'});
   }
   orbit.hidden=historyButton.hidden=false;
   orbit.onclick=historyButton.onclick=()=>toggle(changes.hidden);
