@@ -86,22 +86,42 @@ const nightly2054 = {
     "sha256": "329ac2b005903e23e001635a4e2bf6d73d6d4b2d3c7b47e9ffa799ddb70d2992"
   }
 };
-function verifiedSuite(data) {
+function verifiedSuite(data,target=null) {
   if (data?.format!==1 || data.channel!=='nightly' || !Array.isArray(data.packages) ||
-      data.packages.length!==3 || !Number.isFinite(Date.parse(data.published_at))) return null;
-  const match=/^\d+\.\d+\.\d+-nightly\.([1-9]\d*)\.g([0-9a-f]{40})$/.exec(data.version);
-  if (!match || match[2]!==data.revision) return null;
-  const tag='venture-suite-v'+data.version;
+      data.packages.length!==(target?1:3) || typeof data.version!=='string' ||
+      typeof data.published_at!=='string' || !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z$/.test(data.published_at)) return null;
+  const date=new Date(data.published_at);
+  if (!Number.isFinite(+date) || date.toISOString().slice(0,19)!==data.published_at.slice(0,19)) return null;
+  const match=/^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)-nightly\.([1-9]\d*)\.g([0-9a-f]{40})$/.exec(data.version);
+  if (!match || match[2]!==data.revision || !Number.isSafeInteger(Number(match[1]))) return null;
+  const tag=(target?'venture-platform-'+target+'-v':'venture-suite-v')+data.version;
   const archives={};
   for (const entry of data.packages) {
-    if (!verifiedFields(entry) || !Object.hasOwn(systems,entry.target) || archives[entry.target]) return null;
+    if (typeof entry?.sha256!=='string' || !verifiedFields(entry) || entry.bytes>2**31 ||
+        typeof entry.target!=='string' || !Object.hasOwn(systems,entry.target) || archives[entry.target] ||
+        (target && target!==entry.target)) return null;
     const name='Venture-'+data.version+'-'+entry.target+(entry.target.endsWith('darwin')?'.dmg':'.run');
     if (entry.name!==name) return null;
     archives[entry.target]={...entry,url:'https://github.com/xxxcess/argos-osint/releases/download/'+tag+'/'+name};
   }
-  return {number:match[1],tag,archives,date:new Date(data.published_at)};
+  return {number:Number(match[1]),tag,archives,date};
 }
-const suitePreview=listing('venture-nightly').then(verifiedSuite);
+// Each verified platform can advance independently. A failed or incomplete
+// platform entry cannot displace the combined build on any architecture.
+const suitePreviews=Promise.all([listing('venture-nightly'),listing('venture-platforms')]).then(([all,catalog])=>{
+  const combined=verifiedSuite(all);
+  const entries=catalog?.format===1 && catalog.platforms && typeof catalog.platforms==='object' &&
+    !Array.isArray(catalog.platforms) ? catalog.platforms : {};
+  const choices=new Map();
+  let newest=combined;
+  for (const target of Object.keys(systems)) {
+    const single=verifiedSuite(entries[target],target);
+    const best=single && (!combined || single.number>combined.number) ? single : combined;
+    choices.set(target,best);
+    if (best && (!newest || best.number>newest.number)) newest=best;
+  }
+  return selected=>selected?choices.get(selected):newest;
+});
 function showNightly(selected,suite) {
   const archive=(suite?.archives || nightly2054)[selected];
   const link=$('fallback');
@@ -167,8 +187,8 @@ async function downloads() {
   const selector=$('platform');
   if (/Linux x86_64/i.test(navigator.userAgent) && !selector.value) selector.value='x86_64-unknown-linux-gnu';
   $('availability').textContent='Checking stable packages…';
-  const [feed,desktop,suite]=await Promise.all([listing('products'),listing('index'),suitePreview]);
-  selector.onchange=()=>renderDownloads(feed,desktop,suite);
+  const [feed,desktop,previewFor]=await Promise.all([listing('products'),listing('index'),suitePreviews]);
+  selector.onchange=()=>renderDownloads(feed,desktop,previewFor(selector.value));
   selector.onchange();
   // A tab can remain open beyond the timestamp's expiration.
   if (Date.parse(feed?.expires)>Date.now()) {

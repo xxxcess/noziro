@@ -1,6 +1,6 @@
 (async () => {
   // Curated desktop changes, newest first. These do not establish installer availability.
-  const notes = [
+  const curated = [
     ['2054','14 Dec 2026','Evidence labels wrap',
       'Long methods, revisions and limitations now wrap inside the evidence panel on smaller screens.',
       '1.0.1-nightly.2054.gdb11330fd606c9a3410dd658e207d706ea8770e1'],
@@ -11,14 +11,9 @@
       'Tab navigation reaches Apps again. Workstation panels line up and Studio labels are clearer.',
       '0.7.0-nightly.2006.g3b2d49fdb6a758b747840696e25972754e010052']
   ];
-  const suite=await suitePreview;
-  if(suite){
-    const date=suite.date.toLocaleDateString('en-GB',{timeZone:'UTC',day:'numeric',month:'short',year:'numeric'});
-    notes.pop();
-    notes.unshift([suite.number,date,'Venture suite preview',
-      'Install BBK and Vigil from Applications in Venture. Both apps are packaged locally and open in separate windows.',
-      null]);
-  }
+  const previewFor=await suitePreviews;
+  const selector=document.querySelector('#platform');
+  let suite,notes;
   const scene=document.querySelector('#download');
   const orbit=scene.querySelector('.orbit');
   const changes=document.querySelector('#changes');
@@ -26,17 +21,32 @@
   const builds=changes.querySelector('.builds');
   const article=changes.querySelector('article');
   const still=matchMedia('(prefers-reduced-motion: reduce)');
-  const buttons=notes.map(([number],index)=>{
+  const buttons=curated.map((_,index)=>{
     const button=document.createElement('button');
     button.type='button';
     const label=document.createElement('span');
-    label.textContent='Nightly '+number;
     button.append(document.createElement('i'),label);
     button.onclick=()=>select(index);
     builds.append(button);
     return button;
   });
   let current=0;
+  function updateNotes(){
+    suite=previewFor(selector.value);
+    notes=curated.slice();
+    if(suite){
+      const date=suite.date.toLocaleDateString('en-GB',{timeZone:'UTC',day:'numeric',month:'short',year:'numeric'});
+      notes.pop();
+      notes.unshift([suite.number,date,'Venture suite preview',
+        'Install BBK and Vigil from Applications in Venture. Both apps are packaged locally and open in separate windows.',
+        null]);
+    }
+    buttons.forEach((button,index)=>button.querySelector('span').textContent='Nightly '+notes[index][0]);
+    current=0;
+    if(!changes.hidden)select(current);
+  }
+  selector.addEventListener('change',updateNotes);
+  updateNotes();
   function select(index){
     current=index;
     const [,date,title,body,version]=notes[index];
