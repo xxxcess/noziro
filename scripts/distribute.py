@@ -8,6 +8,7 @@ import shutil
 import subprocess
 import tempfile
 
+import pin_suite
 from packs import read as read_packs
 from products import inventory as product_inventory, require, version
 
@@ -530,6 +531,9 @@ def main():
             prefix = 'catalog-' + channel + '-'
             require(not any(r['tag_name'].startswith(prefix) for r in releases(DEST)),
                     'Missing pinned root for existing channel ' + channel)
+    suite = CATALOG.with_name('venture-nightly.json')
+    if suite.is_file():
+        pin_suite.sync(suite, [] if redeploy else releases(UPSTREAM), redeploy)
     CATALOG.write_text(json.dumps(last, indent=2)+'\n')
     print('Public desktop catalog:', last.get('tag','no stable native inventory'))
 

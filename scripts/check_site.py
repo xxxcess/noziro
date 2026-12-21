@@ -5,6 +5,7 @@ from urllib.parse import urlsplit
 
 from playwright.sync_api import sync_playwright
 from test_products import packages
+from test_pin_suite import preview
 
 SITE = Path(__file__).resolve().parents[1] / 'site'
 BASE = 'https://example.org/noziro/'
@@ -18,6 +19,7 @@ def check(browser, width, height):
     errors = []
     page.on('pageerror', lambda error: errors.append(str(error)))
     feed = dict(format=3, channel='stable', expires='2099-01-01T00:00:00Z', packages=[])
+    suite = dict(format=1, packages=[])
     desktop = dict(format=1, tag='v2.0.0', packages=[dict(
         name='Fleetworks-desktop.zip', bytes=512, target=MAC, sha256='a'*64)])
 
@@ -25,6 +27,8 @@ def check(browser, width, height):
         path = urlsplit(request.request.url).path.removeprefix('/noziro/')
         if path == 'catalog/products.json':
             request.fulfill(json=feed)
+        elif path == 'catalog/venture-nightly.json':
+            request.fulfill(json=suite)
         elif path == 'catalog/index.json':
             request.fulfill(json=desktop)
         elif request.request.url.startswith(BASE) and (SITE / path).is_file():
@@ -122,6 +126,27 @@ def check(browser, width, height):
     toggle_details('#combined')
     page.select_option('#platform', '')
     assert fallback.inner_text() == 'View releases' and fallback.get_attribute('href').endswith('/releases')
+    suite.update(preview())
+    platform()
+    for entry in suite['packages']:
+        page.select_option('#platform', entry['target'])
+        assert fallback.inner_text() == 'Download Venture nightly'
+        assert fallback.get_attribute('href') == ('https://github.com/xxxcess/argos-osint/releases/download/'
+                                                   'venture-suite-v' + suite['version'] + '/' + entry['name'])
+        assert 'Suite preview 7' in page.inner_text('#availability')
+        details = page.text_content('#combined')
+        assert 'BBK and Vigil' in details and entry['sha256'] in details
+        assert ('original DMG' in details) == (entry['target'] != LINUX)
+        toggle_details('#combined')
+    page.locator('.orbit').click()
+    assert page.locator('.builds button').count() == 3
+    assert 'Venture suite preview' in page.inner_text('#changes article')
+    assert page.locator('#changes article a').get_attribute('href').endswith('venture-suite-v' + suite['version'])
+    page.keyboard.press('Escape')
+    suite['packages'][0]['name'] = '../unexpected.zip'
+    platform()
+    assert 'Preview 2054' in page.inner_text('#availability')
+    suite.update(preview())
     desktop.update(saved)
     # Companion entries must never appear as desktop downloads.
     feed['packages'] = (packages('venture')
