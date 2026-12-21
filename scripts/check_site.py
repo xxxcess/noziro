@@ -122,17 +122,9 @@ def check(browser, width, height):
     fallback = page.locator('#fallback')
     for target in (MAC, INTEL, LINUX):
         page.select_option('#platform', target)
-        assert fallback.inner_text() == 'Download nightly'
-        href = fallback.get_attribute('href')
-        assert href.startswith('https://github.com/xxxcess/argos-osint/releases/download/fleetworks-nightly-v1.0.1-nightly.2054.')
-        assert href.endswith(target + ('.tar.gz' if target == LINUX else '.zip'))
-        assert 'Preview 2054' in page.inner_text('#availability')
-        assert ('Open Anyway' in page.text_content('#combined')) == (target != LINUX)
-        if target == MAC:
-            toggle_details('#combined')
-        fallback.click(trial=True)
+        assert fallback.is_hidden() and fallback.get_attribute('href') is None
+        assert 'No verified Venture download' in page.inner_text('#availability')
         fits()
-    toggle_details('#combined')
     page.select_option('#platform', '')
     assert fallback.is_hidden() and fallback.get_attribute('href') is None
     assert page.get_by_text('View releases').count() == 0
@@ -148,7 +140,9 @@ def check(browser, width, height):
         assert 'Suite preview 7' in page.inner_text('#availability')
         details = page.text_content('#combined')
         assert 'BBK and Vigil' in details and entry['sha256'] in details
-        assert ('original DMG' in details) == (entry['target'] != LINUX)
+        for text in ('original DMG', 'macOS 14', 'Do not override', 'Open Anyway for Venture'):
+            assert (text in details) == (entry['target'] != LINUX)
+        fallback.click(trial=True)
         toggle_details('#combined')
     page.locator('.orbit').click()
     assert page.locator('.builds button').count() == 3
@@ -157,7 +151,7 @@ def check(browser, width, height):
     page.keyboard.press('Escape')
     suite['packages'][0]['name'] = '../unexpected.zip'
     platform()
-    assert 'Preview 2054' in page.inner_text('#availability')
+    assert fallback.is_hidden() and fallback.get_attribute('href') is None
     suite.update(preview())
     def check_preview(target, record, combined=False):
         page.select_option('#platform', target)
@@ -209,7 +203,7 @@ def check(browser, width, height):
     platform()
     for target in (MAC, INTEL):
         page.select_option('#platform', target)
-        assert 'Preview 2054' in page.inner_text('#availability')
+        assert fallback.is_hidden() and fallback.get_attribute('href') is None
         page.locator('.orbit').click()
         assert '/fleetworks-nightly-v' in page.locator('#changes article a').get_attribute('href')
         page.keyboard.press('Escape')
