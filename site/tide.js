@@ -12,6 +12,11 @@
   let w, h, scale, horizon, center, spread, points, glints, stars;
   let frame, last = 0, time = 0, seed, crest, energy;
   const ripples = [];
+  let baseline, rise = 0, target = 0;
+  // Compress the cached sky as the tide rises, keeping the water in perspective.
+  function waterline(){
+    horizon = baseline + (.40*h - baseline)*rise;
+  }
   const rand = () => (seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) / 4294967296;
   const dot = (c,x,y,r) => {
     c.beginPath();
@@ -94,12 +99,14 @@
   function paint(t) {
     ctx.globalAlpha=1;
     ctx.globalCompositeOperation='source-over';
-    ctx.drawImage(background,0,0,w,h);
+    const split = Math.round(baseline*scale);
+    ctx.drawImage(background,0,0,background.width,split,0,0,w,horizon);
+    ctx.drawImage(background,0,split,background.width,background.height-split,0,horizon-.5,w,h-horizon+.5);
     ctx.globalCompositeOperation='lighter';
     ctx.fillStyle='#b9dfff';
     if(!quiet.matches) for(const [x,y,s,p] of stars) {
       ctx.globalAlpha=.16+.15*sin(p+1.2*t);
-      dot(ctx,x,y,s);
+      dot(ctx,x,y*horizon/baseline,s);
     }
     const depth=h-horizon;
     // Broken specular highlights running down the face of the water.
@@ -183,18 +190,22 @@
     canvas.width=background.width=Math.round(w*scale);
     canvas.height=background.height=Math.round(h*scale);
     for(const c of [ctx,sky]) c.setTransform(scale,0,0,scale,0,0);
-    horizon=h*(w<=740?.73:.665);
+    baseline=horizon=h*(w<=740?.73:.665);
     center=w/2;
     spread=min(h*.075,w*.10,80);
     crest=new Float32Array(min(540,Math.ceil(w/2.7))+1);
     energy=new Float32Array(crest.length);
     paintSky();
+    waterline();
     paint(time);
   }
   function animate(now){
+    if(quiet.matches||document.hidden)return;
     frame=requestAnimationFrame(animate);
     if(now-last<32)return;
     if(last)time+=min(.065,(now-last)/1000);
+    rise+=(target-rise)*(1-exp(-min(80,now-last)/176));
+    waterline();
     last=now;
     while(ripples.length&&time-ripples[0].t>2.5)ripples.shift();
     if(w&&h)paint(time);
@@ -203,7 +214,10 @@
     cancelAnimationFrame(frame);
     last=0;
     if(document.hidden)return;
-    if(quiet.matches){ripples.length=0;if(w&&h)paint(time);}
+    if(quiet.matches){
+      ripples.length=0;rise=target;
+      if(w&&h){waterline();paint(time);}
+    }
     else frame=requestAnimationFrame(animate);
   }
   function disturb(event){
@@ -216,6 +230,12 @@
     ripples.push({x,y,t:time});
     if(ripples.length>3)ripples.shift();
   }
+  document.addEventListener('tidechange',event=>{
+    target=event.detail.open?1:0;
+    if(quiet.matches){resume();return;}
+    ripples.length=0;
+    ripples.push({x:center+event.detail.offset,y:horizon+24,t:time});
+  });
   window.addEventListener('pointermove',disturb,{passive:true});
   window.addEventListener('pointerdown',disturb,{passive:true});
   document.addEventListener('visibilitychange',resume);

@@ -83,6 +83,20 @@ def check(browser, width, height):
         return {red, cyan, still: start.length === end.length && start.every((v,i) => v === end[i])};
     }''')
     assert scene['cyan'] > 100 and scene['red'] == 0 and scene['still'], scene
+    page.locator('.orbit').click()
+    assert page.locator('#changes').is_visible()
+    assert page.locator('#install').is_hidden()
+    for button in page.locator('.builds button').all():
+        button.click()
+        assert button.get_attribute('aria-pressed') == 'true'
+        assert page.locator('#changes article a').get_attribute('href').startswith(
+            'https://github.com/xxxcess/argos-osint/releases/tag/fleetworks-nightly-')
+        fits()
+    page.keyboard.press('Escape')
+    assert page.locator('.orbit').evaluate('e => e === document.activeElement')
+    page.locator('#history').click()
+    page.locator('.back').click()
+    assert page.locator('#install').is_visible()
     page.locator('#platform').click(trial=True)
     page.locator('#fallback').click(trial=True)
     assert links.count() == 0 and 'Combined desktop archive' in page.text_content('#combined')
