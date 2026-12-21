@@ -107,9 +107,23 @@ def check_detection(browser):
         else:
             assert page.locator('#fallback').is_hidden() and not page.get_attribute('#fallback', 'href')
             assert not page.locator('#products a, #combined code').count()
+        if expected == INTEL and not delayed:
+            href = page.get_attribute('#fallback', 'href')
+            name = entries[INTEL]['packages'][0]['name']
+            page.route(href, lambda request: request.fulfill(
+                headers={'Content-Disposition': f'attachment; filename="{name}"'},
+                content_type='application/octet-stream', body=b'preview'))
+            with page.expect_download(timeout=5000) as download:
+                page.locator('#fallback').click()
+            assert download.value.suggested_filename == name
+            assert download.value.path().read_bytes() == b'preview'
+            assert 'browser’s downloads' in page.inner_text('#availability')
+            assert page.locator('#combined a').first.get_attribute('href').endswith(
+                f"/venture-platform-{INTEL}-v" + entries[INTEL]['version'])
         manual = INTEL if expected == MAC else MAC
         page.select_option('#platform', manual)
         verify(page, manual)
+        assert 'browser’s downloads' not in page.inner_text('#availability')
         assert not errors, errors
         page.close()
 
