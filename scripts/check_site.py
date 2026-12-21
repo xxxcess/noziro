@@ -14,7 +14,7 @@ LINUX = 'x86_64-unknown-linux-gnu'
 
 
 def check(browser, width, height):
-    page = browser.new_page(viewport={'width': width, 'height': height})
+    page = browser.new_page(viewport={'width': width, 'height': height}, reduced_motion='reduce')
     errors = []
     page.on('pageerror', lambda error: errors.append(str(error)))
     feed = dict(format=3, channel='stable', expires='2099-01-01T00:00:00Z', packages=[])
@@ -44,6 +44,8 @@ def check(browser, width, height):
         assert not page.locator('.shot, #preview, img[src$=".webp"], img[src$="studio.png"]').count()
         assert not page.locator('#bbk, #vigil, .art, .apps, .hero h1, .hero p, a[href="#vigil"], a[href="#bbk"]').count()
         assert page.locator('.mark').is_visible()
+        assert page.locator('img').count() == 1
+        assert 'fleetworks' not in (page.title() + page.inner_text('body')).lower()
         assert page.locator('#download canvas').is_visible()
         fits()
 
@@ -51,11 +53,13 @@ def check(browser, width, height):
         details = page.locator(section + ' details')
         summary = details.locator('summary')
         assert details.count() == 1 and not details.evaluate('node => node.open')
+        summary.click(trial=True)
         summary.focus()
         page.keyboard.press('Enter')
         assert details.evaluate('node => node.open')
         assert details.locator('code').first.is_visible() and 'SHA-256' in details.inner_text()
-        assert all(link.is_visible() for link in details.locator('a').all())
+        for link in details.locator('a').all():
+            link.click(trial=True)
         fits()
         page.keyboard.press('Space')
         assert not details.evaluate('node => node.open')
@@ -63,7 +67,24 @@ def check(browser, width, height):
         fits()
 
     platform()
-    assert page.locator('#fallback').is_visible()
+    scene = page.locator('#download canvas').evaluate('''async canvas => {
+        const pixels = () => canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height).data;
+        await new Promise(requestAnimationFrame);
+        const start = pixels();
+        let red = 0, cyan = 0;
+        for (let i = 0; i < start.length; i += 4) {
+            if (!start[i + 3]) continue;
+            const r = start[i], g = start[i + 1], b = start[i + 2];
+            if (r > g && r > b) red++;
+            if (Math.max(g, b) > r + 24) cyan++;
+        }
+        await new Promise(resolve => setTimeout(resolve, 300));
+        const end = pixels();
+        return {red, cyan, still: start.length === end.length && start.every((v,i) => v === end[i])};
+    }''')
+    assert scene['cyan'] > 100 and scene['red'] == 0 and scene['still'], scene
+    page.locator('#platform').click(trial=True)
+    page.locator('#fallback').click(trial=True)
     assert links.count() == 0 and 'Combined desktop archive' in page.text_content('#combined')
     toggle_details('#combined')
     # Companion entries must never appear as desktop downloads.
@@ -77,6 +98,7 @@ def check(browser, width, height):
     for target in (MAC, INTEL):
         page.select_option('#platform', target)
         assert links.count() == 1 and links.is_visible() and 'Download Venture' in links.inner_text()
+        links.click(trial=True)
         assert links.get_attribute('href').endswith(target + '.dmg')
         assert page.locator('#fallback').is_hidden()
         toggle_details('#products')
@@ -88,6 +110,7 @@ def check(browser, width, height):
     assert {link.get_attribute('href').split('.')[-1] for link in links.all()} == {'deb', 'run'}
     fits()
     assert page.locator('#products a.cta:visible').get_attribute('href').endswith(LINUX + '.run')
+    page.locator('#products a.cta:visible').click(trial=True)
     toggle_details('#products')
 
     for item in feed['packages']:

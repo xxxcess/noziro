@@ -56,7 +56,7 @@ function showDesktop(data,selected) {
     if (!verifiedFields(entry) || entry.target!==selected || !/^Fleetworks-[A-Za-z0-9._-]+$/.test(entry.name)) continue;
     const row=element('div','');
     row.className='package';
-    row.append(element('a','Fleetworks Desktop '+data.tag+' · '+platforms[selected]+' · '+size(entry.bytes)+'',
+    row.append(element('a','Desktop '+data.tag+' · '+platforms[selected]+' · '+size(entry.bytes)+'',
       mirror+data.tag+'/'+entry.name),element('a','Release notes',releases+data.tag),
       element('code','SHA-256  '+entry.sha256));
     let details=$('combined').querySelector('details');
@@ -111,35 +111,3 @@ async function downloads() {
   }
 }
 if (location.protocol!=='file:') downloads();
-
-// Static stars and the cyan limb of the Fleetworks orbit. No animation loop.
-function sky() {
-  const canvas=document.querySelector('canvas');
-  const ctx=canvas.getContext('2d');
-  if (!ctx) return;
-  const w=canvas.clientWidth,h=canvas.clientHeight;
-  const scale=Math.min(devicePixelRatio,2);
-  canvas.width=w*scale;
-  canvas.height=h*scale;
-  ctx.scale(scale,scale);
-  const radius=Math.max(w*1.4,h*1.2);
-  const center=h*.855+radius;
-  const glow=ctx.createRadialGradient(w/2,center,0,w/2,center,radius+h);
-  for (const [offset,color] of [[-radius,'#060709'],[-80,'#060709'],[-12,'#091720'],[-2,'#164657'],[0,'#b2faff'],[2,'#46cbd9'],[12,'#22768c'],[55,'#113849'],[160,'#0b1c29'],[h*.72,'#070b11'],[h,'#060709']]) {
-    glow.addColorStop((radius+offset)/(radius+h),color);
-  }
-  ctx.fillStyle=glow;
-  ctx.fillRect(0,0,w,h);
-  let seed=71;
-  const rand=()=>((seed=Math.imul(seed,1664525)+1013904223>>>0)/4294967296);
-  for (let i=0;i<w*h/660;i++) {
-    const x=rand()*w,y=rand()*h;
-    if (Math.hypot(x-w/2,y-center)<radius) continue;
-    ctx.fillStyle=rand()<.14?'#edc482':'#e1f5ff';
-    ctx.globalAlpha=.15+.7*rand();
-    ctx.beginPath();
-    ctx.arc(x,y,.28+Math.pow(rand(),6)*1.05,0,2*Math.PI);
-    ctx.fill();
-  }
-}
-new ResizeObserver(sky).observe($('download'));

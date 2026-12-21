@@ -4,29 +4,26 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="theme-color" content="#060709">
-<title>Download Venture · Fleetworks</title>
+<title>Downloads</title>
 <meta name="description" content="Get Venture for macOS and Linux.">
 <link rel="icon" href="assets/mark.svg">
 <link rel="stylesheet" href="style.css">
 <script defer src="site.js"></script>
+<script defer src="tide.js"></script>
 </head>
-<body id="home">
-<header><nav class="wrap">
-<a href="#home" class="brand"><img src="assets/mark.svg" width="30" height="37" alt="">Fleetworks</a>
-<a class="source" href="https://github.com/xxxcess/argos-osint">GitHub</a>
-</nav></header>
-<main aria-label="Fleetworks downloads">
+<body>
+<main aria-label="Downloads">
 <section id="download">
 <canvas aria-hidden="true"></canvas>
 <div class="hero">
 <img class="mark" src="assets/mark.svg" alt="" width="86" height="105">
 <div class="actions">
-<select id="platform" aria-label="Operating system and processor">
+<label class="picker"><select id="platform" aria-label="Operating system and processor">
 <option value="">Choose platform</option>
 <option value="aarch64-apple-darwin">macOS · Apple silicon</option>
 <option value="x86_64-apple-darwin">macOS · Intel</option>
 <option value="x86_64-unknown-linux-gnu">Linux · x86_64</option>
-</select>
+</select></label>
 <div id="products"></div>
 <a class="cta" id="fallback" href="https://github.com/xxxcess/argos-osint/releases">View releases</a>
 </div>
@@ -35,5 +32,5 @@
 </div>
 </section>
 </main>
-<footer class="wrap"><a href="#home">Fleetworks</a><a href="https://github.com/xxxcess/argos-osint/issues">Support</a></footer>
+<footer class="wrap"><a class="source" href="https://github.com/xxxcess/argos-osint">GitHub</a><a href="https://github.com/xxxcess/argos-osint/issues">Support</a></footer>
 </body></html>
