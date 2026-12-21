@@ -117,13 +117,21 @@ function showNightly(selected,suite) {
   const mac=selected.endsWith('darwin');
   link.textContent='Download Venture nightly';
   const label='Suite preview '+suite.number+' · '+(mac?'Mac DMG':'Linux installer');
-  $('availability').textContent=label+' · '+size(archive.bytes);
+  const description=label+' · '+size(archive.bytes);
+  $('availability').textContent=description;
+  link.onclick=()=>{
+    const message='Check your browser’s downloads · '+platforms[selected];
+    $('availability').textContent=message;
+    setTimeout(()=>{
+      if ($('availability').textContent===message) $('availability').textContent=description;
+    },12000);
+  };
   const details=element('details','');
   const row=element('div','');
   row.className='package';
   row.append(element('span',mac?'macOS 14 or later. Open the DMG, drag Venture to Applications, then open Venture.':'Open the .run installer with Python 3 and Tk.'),
              element('span','Install BBK and Vigil in Venture → Applications. BBK works offline. Live observation requires a registered Embedded workstation.'),
-             element('a','Suite release notes',releases+suite.tag),
+             element('a','Download and release notes on GitHub',releases+suite.tag),
              element('a','All releases','https://github.com/xxxcess/argos-osint/releases'),
              element('code','SHA-256  '+archive.sha256));
   if (mac) {
@@ -139,10 +147,11 @@ function renderDownloads(feed,desktop,suite) {
   const selected=$('platform').value;
   for (const id of ['products','combined']) $(id).replaceChildren();
   $('fallback').hidden=true;
+  $('fallback').onclick=null;
   $('fallback').removeAttribute('href');
   $('fallback').textContent='';
   if (!Object.hasOwn(systems,selected)) {
-    $('availability').textContent='For macOS and Linux';
+    $('availability').textContent=selectorHint;
     return;
   }
   const fresh=feed?.format===3 && feed.channel==='stable' && Array.isArray(feed.packages) &&
@@ -166,9 +175,64 @@ async function listing(name) {
   } catch { /* The other catalog can still be displayed. */ }
   return null;
 }
+// Mac browsers often report "Intel Mac" even on Apple silicon. Only use
+// explicit CPU hints or a recognizable local GPU model. No telemetry.
+const selectorHint=/Macintosh/i.test(navigator.userAgent) && !/Mobile/i.test(navigator.userAgent) && navigator.maxTouchPoints<=1
+  ?'Find your chip in Apple menu → About This Mac':'For macOS and Linux';
+function macTarget() {
+  let gl;
+  try {
+    gl=document.createElement('canvas').getContext('webgl');
+    const extension=gl?.getExtension('WEBGL_debug_renderer_info');
+    if (!extension) return '';
+    const renderer=gl.getParameter(extension.UNMASKED_RENDERER_WEBGL);
+    if (/\bApple M\d+/i.test(renderer)) return 'aarch64-apple-darwin';
+    if (/\b(?:Intel|AMD Radeon|ATI Radeon)\b/i.test(renderer)) return 'x86_64-apple-darwin';
+  } catch { /* GPU identifiers may be hidden. */ }
+  finally { gl?.getExtension('WEBGL_lose_context')?.loseContext?.(); }
+  return '';
+}
+async function detectPlatform() {
+  const ua=navigator.userAgent;
+  const hints=navigator.userAgentData;
+  if (hints?.mobile || /Android|iPhone|iPad|iPod|Mobile|CrOS|Windows/i.test(ua)) return '';
+  const mac=hints?.platform ? hints.platform==='macOS' : /Macintosh/i.test(ua);
+  const linux=hints?.platform ? hints.platform==='Linux' : /Linux/i.test(ua);
+  if ((!mac && !linux) || (mac && navigator.maxTouchPoints>1)) return '';
+  if (hints?.getHighEntropyValues) {
+    try {
+      const {architecture,bitness}=await hints.getHighEntropyValues(['architecture','bitness']);
+      if (bitness==='32') return '';
+      if (/^(arm|arm64|aarch64)$/i.test(architecture)) return mac?'aarch64-apple-darwin':'';
+      if (/^(x86|x86_64|amd64)$/i.test(architecture) &&
+          (mac || bitness==='64' || architecture!=='x86')) {
+        return mac?'x86_64-apple-darwin':'x86_64-unknown-linux-gnu';
+      }
+      if (architecture && architecture!=='x86') return '';
+    } catch { /* Fall back to explicit desktop signals. */ }
+  }
+  if (linux) return /Linux (?:x86_64|amd64)\b/i.test(ua)?'x86_64-unknown-linux-gnu':'';
+  if (/\b(?:arm64|aarch64)\b/i.test(ua)) return 'aarch64-apple-darwin';
+  return macTarget();
+}
+
+function selectPlatform(selector) {
+  if (selector.value) return;
+  let touched=false;
+  const keepChoice=()=>{touched=true;};
+  for (const event of ['pointerdown','keydown','input','change']) {
+    selector.addEventListener(event,keepChoice,{once:true});
+  }
+  detectPlatform().then(target=>{
+    if (!target || touched || selector.value || !Object.hasOwn(systems,target)) return;
+    selector.value=target;
+    selector.dispatchEvent(new Event('change',{bubbles:true}));
+  });
+}
+
 async function downloads() {
   const selector=$('platform');
-  if (/Linux x86_64/i.test(navigator.userAgent) && !selector.value) selector.value='x86_64-unknown-linux-gnu';
+  selectPlatform(selector);
   $('availability').textContent='Checking stable packages…';
   const [feed,desktop,previewFor]=await Promise.all([listing('products'),listing('index'),suitePreviews]);
   selector.onchange=()=>renderDownloads(feed,desktop,previewFor(selector.value));
