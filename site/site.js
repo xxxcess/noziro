@@ -97,7 +97,14 @@ function showNightly(selected) {
   row.className='package';
   row.append(element('a','All releases','https://github.com/xxxcess/argos-osint/releases'),
              element('code','SHA-256  '+archive.sha256));
-  details.append(element('summary','Download details'),row);
+  const mac=selected.endsWith('darwin');
+  if (mac) {
+    row.append(element('span','Apple has not notarized this preview. If blocked, choose Done.'),
+               element('span','In Terminal, type shasum -a 256 and a space, drag in the original ZIP, then press Return. Compare the result above.'),
+               element('span','Only if it matches and you trust the source, go to System Settings → Privacy & Security → Open Anyway for Fleetworks.'),
+               element('a','Apple’s guide to opening apps','https://support.apple.com/en-us/102445'));
+  }
+  details.append(element('summary',mac?'Download details · Opening on Mac':'Download details'),row);
   $('combined').append(details);
 }
 function renderDownloads(feed,desktop) {
