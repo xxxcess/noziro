@@ -20,7 +20,9 @@ The combined desktop remains available via `catalog/index.json`. These archives 
 
 With both stable catalogs empty, the site offers a manual preview from the public engineering release. Each installer includes local BBK and Vigil packages. Embedded and Assistant remain separate. Mac previews are unsigned and have no notarization. A SHA-256 check confirms the download bytes and does not establish Apple approval. These links never authorize unattended updates.
 
-The four-hour sync checks public prereleases from `.github/workflows/venture-nightly.yml` on the engineering `nightly` branch. To pin a release manually, run `python3 scripts/pin_suite.py <tag>` with its full tag. The command only reads public metadata and downloads. Review and commit the resulting catalog to set a minimum build.
+A read-only probe checks recent public platform tags on a five-minute GitHub Actions schedule. When a platform has a newer candidate, a separate job requests the normal distribution workflow. GitHub may delay scheduled runs. To refresh immediately, run **Fleetworks distribution** on master with redeploy disabled. The page keeps the last verified package for each platform until its replacement passes verification.
+
+The four-hour sync also checks public prereleases from `.github/workflows/venture-nightly.yml` on the engineering `nightly` branch. To pin a release manually, run `python3 scripts/pin_suite.py <tag>` with its full tag. The command only reads public metadata and downloads. Review and commit the resulting catalog to set a minimum build.
 
 | Tag | Catalog | Required publication |
 | --- | --- | --- |
