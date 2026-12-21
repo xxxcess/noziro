@@ -103,7 +103,7 @@ def check(browser, width, height):
     page.locator('.back').click()
     assert page.locator('#install').is_visible()
     page.locator('#platform').click(trial=True)
-    page.locator('#fallback').click(trial=True)
+    assert page.locator('#fallback').is_hidden()
     assert links.count() == 0 and 'Combined desktop archive' in page.text_content('#combined')
     toggle_details('#combined')
     saved = desktop.copy()
@@ -125,7 +125,10 @@ def check(browser, width, height):
         fits()
     toggle_details('#combined')
     page.select_option('#platform', '')
-    assert fallback.inner_text() == 'View releases' and fallback.get_attribute('href').endswith('/releases')
+    assert fallback.is_hidden() and fallback.get_attribute('href') is None
+    assert page.get_by_text('View releases').count() == 0
+    picker = page.locator('.picker').bounding_box()
+    assert abs(picker['x'] + picker['width']/2 - width/2) < 2
     suite.update(preview())
     platform()
     for entry in suite['packages']:
@@ -188,7 +191,7 @@ def check(browser, width, height):
         item['mirror_url'] = url
     feed['expires'] = '2000-01-01T00:00:00Z'
     platform()
-    assert page.locator('#fallback').is_visible()
+    assert page.locator('#fallback').is_hidden()
     assert links.count() == 0 and 'could not be verified' in page.inner_text('#availability')
     assert not errors, errors
     page.close()

@@ -106,6 +106,7 @@ function showNightly(selected,suite) {
   const archive=(suite?.archives || nightly2054)[selected];
   const link=$('fallback');
   link.href=archive.url;
+  link.hidden=false;
   const mac=selected.endsWith('darwin');
   link.textContent=suite?'Download Venture nightly':'Download nightly';
   const label=suite?'Suite preview '+suite.number+' · '+(mac?'Unsigned DMG':'Linux installer'):
@@ -134,9 +135,9 @@ function showNightly(selected,suite) {
 function renderDownloads(feed,desktop,suite) {
   const selected=$('platform').value;
   for (const id of ['products','combined']) $(id).replaceChildren();
-  $('fallback').hidden=false;
-  $('fallback').href='https://github.com/xxxcess/argos-osint/releases';
-  $('fallback').textContent='View releases';
+  $('fallback').hidden=true;
+  $('fallback').removeAttribute('href');
+  $('fallback').textContent='';
   if (!Object.hasOwn(systems,selected)) {
     $('availability').textContent='For macOS and Linux';
     return;
@@ -147,7 +148,6 @@ function renderDownloads(feed,desktop,suite) {
     showProduct(feed.packages.filter(entry=>available(entry,'venture',...systems[selected])));
   }
   const ready=!!$('products').querySelector('a');
-  $('fallback').hidden=ready;
   $('availability').textContent=ready?'':fresh?'No stable installer yet.':'Installer could not be verified.';
   if (fresh && !feed.packages.length && desktop?.format===1 &&
       Array.isArray(desktop.packages) && !desktop.packages.length) {
