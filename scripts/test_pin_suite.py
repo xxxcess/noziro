@@ -4,6 +4,7 @@ from pathlib import Path
 import tempfile
 import unittest
 from unittest.mock import patch
+from urllib.request import HTTPRedirectHandler
 
 import pin_suite as suite
 
@@ -21,6 +22,31 @@ def preview(number=7):
 
 def sha(data):
     return hashlib.sha256(data).hexdigest()
+
+
+class MetadataAccess(unittest.TestCase):
+    @patch.object(suite, 'urlopen')
+    def test_workflow_token_only_reaches_upstream_api(self, transport):
+        transport.return_value.__enter__.return_value.read.return_value = b'{}'
+        with patch.dict(suite.os.environ, GH_TOKEN='test-token'):
+            suite.remote(suite.API + '/actions/runs?event=push')
+            request = transport.call_args.args[0]
+            self.assertEqual(request.get_header('Authorization'), 'Bearer test-token')
+            redirect = HTTPRedirectHandler().redirect_request(
+                request, None, 302, 'Found', {}, 'https://example.org/download')
+            self.assertFalse(redirect.has_header('Authorization'))
+            for url in (suite.LIVE_PLATFORMS, suite.LIVE, suite.DOWNLOAD + 'tag/suite.json',
+                        suite.API + '-other/releases', 'https://example.org/' + suite.API):
+                with self.subTest(url=url):
+                    suite.read(url)
+                    self.assertFalse(transport.call_args.args[0].has_header('Authorization'))
+
+    @patch.object(suite, 'urlopen')
+    def test_public_metadata_still_works_without_a_token(self, transport):
+        transport.return_value.__enter__.return_value.read.return_value = b'{}'
+        with patch.dict(suite.os.environ, GH_TOKEN=''):
+            self.assertEqual(suite.remote(suite.API + '/releases'), {})
+        self.assertFalse(transport.call_args.args[0].has_header('Authorization'))
 
 
 class PreviewFixture(unittest.TestCase):
@@ -180,21 +206,25 @@ class PlatformPreview(PreviewFixture):
             self.assertRaises(ValueError, suite.verify, self.tag, target=self.target)
         self.download.assert_not_called()
 
-    def test_stale_corrupt_and_missing_targets_preserve_pins(self):
+    @patch('builtins.print')
+    def test_stale_corrupt_and_missing_targets_preserve_pins(self, warning):
         self.live['platforms'][self.target] = single(self.target, 5)
         suite.write(self.path, dict(format=1, platforms={self.sibling: single(self.sibling, 6)}))
         self.download.side_effect = lambda url: '0'*64
         stale = dict(self.release, tag_name=suite.prefix(self.sibling) + preview(4)['version'])
         suite.sync_platforms(self.path, [self.release, stale])
+        warning.assert_called_once_with(f'::warning::Skipped {self.target} Nightly 7 (ValueError)')
         self.assertEqual(json.loads(self.path.read_text())['platforms'],
                          {self.target: single(self.target, 5), self.sibling: single(self.sibling, 6)})
         self.assertRaises(ValueError, suite.verify, self.tag, single(self.target, 8), self.target)
 
-    def test_invalid_sibling_does_not_block_advance(self):
+    @patch('builtins.print')
+    def test_invalid_sibling_does_not_block_advance(self, warning):
         bad = dict(self.release, tag_name=suite.prefix(self.sibling) + preview()['version'])
         with patch.object(suite, 'remote', side_effect=lambda url: dict(bad, author=dict(login='other'))
                           if url.endswith('/' + bad['tag_name']) else self.api(url)):
             suite.sync_platforms(self.path, iter([bad, self.release]))
+        warning.assert_called_once_with(f'::warning::Skipped {self.sibling} Nightly 7 (ValueError)')
         self.assertEqual(json.loads(self.path.read_text())['platforms'], {self.target: self.data})
 
     def test_redeploy_merges_latest_by_target_and_rejects_conflict(self):
