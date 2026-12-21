@@ -69,23 +69,6 @@ function showDesktop(data,selected) {
   }
 }
 // Explicit, pinned preview downloads. Never insert these into a stable feed.
-const nightly2054 = {
-  "aarch64-apple-darwin": {
-    "url": "https://github.com/xxxcess/argos-osint/releases/download/fleetworks-nightly-v1.0.1-nightly.2054.gdb11330fd606c9a3410dd658e207d706ea8770e1/Fleetworks-1.0.1-nightly.2054.gdb11330fd606c9a3410dd658e207d706ea8770e1-db11330fd606-49272125780.1-aarch64-apple-darwin.zip",
-    "bytes": 632224680,
-    "sha256": "51c40416042b0d82efaf0463bf932594d219ee43822530e3c6bffee2d26015c2"
-  },
-  "x86_64-apple-darwin": {
-    "url": "https://github.com/xxxcess/argos-osint/releases/download/fleetworks-nightly-v1.0.1-nightly.2054.gdb11330fd606c9a3410dd658e207d706ea8770e1/Fleetworks-1.0.1-nightly.2054.gdb11330fd606c9a3410dd658e207d706ea8770e1-db11330fd606-49272125780.1-x86_64-apple-darwin.zip",
-    "bytes": 724833512,
-    "sha256": "22243fc46e79d9d530ce123dbcd7c86661aa537cbbb3c6a3c4f1ec6011316a58"
-  },
-  "x86_64-unknown-linux-gnu": {
-    "url": "https://github.com/xxxcess/argos-osint/releases/download/fleetworks-nightly-v1.0.1-nightly.2054.gdb11330fd606c9a3410dd658e207d706ea8770e1/Fleetworks-1.0.1-nightly.2054.gdb11330fd606c9a3410dd658e207d706ea8770e1-db11330fd606-49272125780.1-x86_64-unknown-linux-gnu.tar.gz",
-    "bytes": 733886462,
-    "sha256": "329ac2b005903e23e001635a4e2bf6d73d6d4b2d3c7b47e9ffa799ddb70d2992"
-  }
-};
 function verifiedSuite(data,target=null) {
   if (data?.format!==1 || data.channel!=='nightly' || !Array.isArray(data.packages) ||
       data.packages.length!==(target?1:3) || typeof data.version!=='string' ||
@@ -123,30 +106,30 @@ const suitePreviews=Promise.all([listing('venture-nightly'),listing('venture-pla
   return selected=>selected?choices.get(selected):newest;
 });
 function showNightly(selected,suite) {
-  const archive=(suite?.archives || nightly2054)[selected];
+  if (!suite) {
+    $('availability').textContent='No verified Venture download. Refresh to retry.';
+    return;
+  }
+  const archive=suite.archives[selected];
   const link=$('fallback');
   link.href=archive.url;
   link.hidden=false;
   const mac=selected.endsWith('darwin');
-  link.textContent=suite?'Download Venture nightly':'Download nightly';
-  const label=suite?'Suite preview '+suite.number+' · '+(mac?'Unsigned DMG':'Linux installer'):
-    'Preview 2054 · '+(mac?'Unsigned ZIP':'TAR.GZ');
+  link.textContent='Download Venture nightly';
+  const label='Suite preview '+suite.number+' · '+(mac?'Mac DMG':'Linux installer');
   $('availability').textContent=label+' · '+size(archive.bytes);
   const details=element('details','');
   const row=element('div','');
   row.className='package';
-  if (suite) row.append(element('span','Venture includes local installers for BBK and Vigil. Open Applications to choose either app.'),
-                        element('a','Suite release notes',releases+suite.tag));
-  row.append(element('a','All releases','https://github.com/xxxcess/argos-osint/releases'),
+  row.append(element('span',mac?'macOS 14 or later. Open the DMG, drag Venture to Applications, then open Venture.':'Open the .run installer with Python 3 and Tk.'),
+             element('span','Install BBK and Vigil in Venture → Applications. BBK works offline. Live observation requires a registered Embedded workstation.'),
+             element('a','Suite release notes',releases+suite.tag),
+             element('a','All releases','https://github.com/xxxcess/argos-osint/releases'),
              element('code','SHA-256  '+archive.sha256));
-  if (suite) {
-    row.append(element('span','BBK works offline. Vigil needs a registered Embedded workstation for observation. Keep your current workstation for Embedded and Assistant.'),
-               element('span',mac?'Open the DMG and drag Venture to Applications.':'Open the .run installer with Python 3 and Tk.'));
-  }
   if (mac) {
-    row.append(element('span','Apple has not notarized this preview. If blocked, choose Done.'),
-               element('span','In Terminal, type shasum -a 256 and a space, drag in the original '+(suite?'DMG':'ZIP')+', then press Return. Compare the result above.'),
-               element('span','Only if it matches and you trust the source, go to System Settings → Privacy & Security → Open Anyway for '+(suite?'Venture.':'Fleetworks.')),
+    row.append(element('span','If macOS says the app is damaged, cancel and download a fresh DMG. Do not override this warning.'),
+               element('span','Apple has not notarized this preview. If Apple cannot verify Venture, check the original DMG in Terminal with shasum -a 256 followed by a space and the file path.'),
+               element('span','For that verification warning only, if the checksum matches and you trust the source, choose System Settings → Privacy & Security → Open Anyway for Venture.'),
                element('a','Apple’s guide to opening apps','https://support.apple.com/en-us/102445'));
   }
   details.append(element('summary',mac?'Download details · Opening on Mac':'Download details'),row);

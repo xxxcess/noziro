@@ -1,1 +1,27 @@
-{"format":1,"packages":[]}
+{
+  "format": 1,
+  "channel": "nightly",
+  "version": "1.0.1-nightly.4.g1b0609bc3884c03157234b3137d23063ad99501b",
+  "revision": "1b0609bc3884c03157234b3137d23063ad99501b",
+  "published_at": "2026-12-21T05:55:20Z",
+  "packages": [
+    {
+      "target": "aarch64-apple-darwin",
+      "name": "Venture-1.0.1-nightly.4.g1b0609bc3884c03157234b3137d23063ad99501b-aarch64-apple-darwin.dmg",
+      "bytes": 57999676,
+      "sha256": "c1ee7422d9013cb0efeaa1a764de93483f2bf7fc0129e371a0936a3c7a44024c"
+    },
+    {
+      "target": "x86_64-apple-darwin",
+      "name": "Venture-1.0.1-nightly.4.g1b0609bc3884c03157234b3137d23063ad99501b-x86_64-apple-darwin.dmg",
+      "bytes": 61752618,
+      "sha256": "2f29c36dd9dc6de818eddcd55f4bcd3c28bb029070f5064a2fc198a1c7169225"
+    },
+    {
+      "target": "x86_64-unknown-linux-gnu",
+      "name": "Venture-1.0.1-nightly.4.g1b0609bc3884c03157234b3137d23063ad99501b-x86_64-unknown-linux-gnu.run",
+      "bytes": 65971680,
+      "sha256": "91307fc9349d9c70d0bb7988bf1ab10bb1e694b7e5514656b5610ab6126161bd"
+    }
+  ]
+}

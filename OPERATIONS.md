@@ -18,7 +18,7 @@ The combined desktop remains available via `catalog/index.json`. These archives 
 
 ## Venture suite Nightly
 
-With both stable catalogs empty, the site offers a manual preview from the public engineering release. Each installer includes local BBK and Vigil packages. Embedded and Assistant remain separate. Mac previews are unsigned and have no notarization. A SHA-256 check confirms the download bytes and does not establish Apple approval. These links never authorize unattended updates.
+With both stable catalogs empty, the site offers a manual preview from the public engineering release. Each installer includes local BBK and Vigil packages. Embedded and Assistant remain separate. Mac previews use ad hoc signatures and lack Apple notarization. A SHA-256 check confirms the download bytes and does not establish Apple approval. These links never authorize unattended updates.
 
 A read-only probe checks recent public platform tags on a five-minute GitHub Actions schedule. When a platform has a newer candidate, a separate job requests the normal distribution workflow. GitHub may delay scheduled runs. To refresh immediately, run **Fleetworks distribution** on master with redeploy disabled. The page keeps the last verified package for each platform until its replacement passes verification.
 
@@ -29,7 +29,7 @@ The four-hour sync also checks public prereleases from `.github/workflows/ventur
 | `venture-platform-<target>-vX.Y.Z-nightly.N.gSHA` | `site/catalog/venture-platforms.json` | Successful **Publish / <target>** job in the matching Venture Nightly push. Other platforms may still be running or have failed. |
 | `venture-suite-vX.Y.Z-nightly.N.gSHA` | `site/catalog/venture-nightly.json` | Successful push workflow and all three installers. |
 
-For a platform release, use `aarch64-apple-darwin`, `x86_64-apple-darwin` or `x86_64-unknown-linux-gnu`. Each entry in the format-1 `platforms` map holds a format-1 suite record with exactly one package. The mirror checks the Actions bot, push run number N, full tag revision SHA, `suite.json`, GitHub asset sizes and digests, then hashes each new installer. The site offers the newer verified platform or suite download for each system, falling back to combined desktop 2054 when neither exists. The older desktop workflow has separate run numbers. Only catalogs are mirrored. These direct engineering downloads stay separate from stable and TUF.
+For a platform release, use `aarch64-apple-darwin`, `x86_64-apple-darwin` or `x86_64-unknown-linux-gnu`. Each entry in the format-1 `platforms` map holds a format-1 suite record with exactly one package. The mirror checks the Actions bot, push run number N, full tag revision SHA, `suite.json`, GitHub asset sizes and digests, then hashes each new installer. The site offers the newer verified platform or suite download for each system, hiding the preview link if neither catalog verifies. The pinned suite baseline is Nightly 4. The older desktop workflow has separate run numbers. Only catalogs are mirrored. These direct engineering downloads stay separate from stable and TUF.
 
 The mirror takes the newest committed or deployed pin for each platform. Missing or invalid new releases cannot displace that pin. A warning identifies a skipped candidate while other platforms continue. Check the publishing job and assets before retrying. Conflicting same-build pins, corrupt checkpoints and Pages errors other than a missing catalog stop deployment. Redeploy mode restores the latest pins without fetching engineering.
 
