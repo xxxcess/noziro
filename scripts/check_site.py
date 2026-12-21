@@ -114,6 +114,9 @@ def check(browser, width, height):
         assert href.startswith('https://github.com/xxxcess/argos-osint/releases/download/fleetworks-nightly-v1.0.1-nightly.2054.')
         assert href.endswith(target + ('.tar.gz' if target == LINUX else '.zip'))
         assert 'Preview 2054' in page.inner_text('#availability')
+        assert ('Open Anyway' in page.text_content('#combined')) == (target != LINUX)
+        if target == MAC:
+            toggle_details('#combined')
         fallback.click(trial=True)
         fits()
     toggle_details('#combined')
