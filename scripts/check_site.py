@@ -102,6 +102,24 @@ def check(browser, width, height):
     page.locator('#fallback').click(trial=True)
     assert links.count() == 0 and 'Combined desktop archive' in page.text_content('#combined')
     toggle_details('#combined')
+    saved = desktop.copy()
+    desktop.clear()
+    desktop.update(format=1, packages=[])
+    platform()
+    fallback = page.locator('#fallback')
+    for target in (MAC, INTEL, LINUX):
+        page.select_option('#platform', target)
+        assert fallback.inner_text() == 'Download nightly'
+        href = fallback.get_attribute('href')
+        assert href.startswith('https://github.com/xxxcess/argos-osint/releases/download/fleetworks-nightly-v1.0.1-nightly.2054.')
+        assert href.endswith(target + ('.tar.gz' if target == LINUX else '.zip'))
+        assert 'Preview 2054' in page.inner_text('#availability')
+        fallback.click(trial=True)
+        fits()
+    toggle_details('#combined')
+    page.select_option('#platform', '')
+    assert fallback.inner_text() == 'View releases' and fallback.get_attribute('href').endswith('/releases')
+    desktop.update(saved)
     # Companion entries must never appear as desktop downloads.
     feed['packages'] = (packages('venture')
                         + [p for p in packages('bbk') if p['os'] == 'macos']

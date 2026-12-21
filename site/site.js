@@ -68,10 +68,44 @@ function showDesktop(data,selected) {
     details.append(row);
   }
 }
+// Explicit, pinned preview downloads. Never insert these into a stable feed.
+const nightly2054 = {
+  "aarch64-apple-darwin": {
+    "url": "https://github.com/xxxcess/argos-osint/releases/download/fleetworks-nightly-v1.0.1-nightly.2054.gdb11330fd606c9a3410dd658e207d706ea8770e1/Fleetworks-1.0.1-nightly.2054.gdb11330fd606c9a3410dd658e207d706ea8770e1-db11330fd606-49272125780.1-aarch64-apple-darwin.zip",
+    "bytes": 632224680,
+    "sha256": "51c40416042b0d82efaf0463bf932594d219ee43822530e3c6bffee2d26015c2"
+  },
+  "x86_64-apple-darwin": {
+    "url": "https://github.com/xxxcess/argos-osint/releases/download/fleetworks-nightly-v1.0.1-nightly.2054.gdb11330fd606c9a3410dd658e207d706ea8770e1/Fleetworks-1.0.1-nightly.2054.gdb11330fd606c9a3410dd658e207d706ea8770e1-db11330fd606-49272125780.1-x86_64-apple-darwin.zip",
+    "bytes": 724833512,
+    "sha256": "22243fc46e79d9d530ce123dbcd7c86661aa537cbbb3c6a3c4f1ec6011316a58"
+  },
+  "x86_64-unknown-linux-gnu": {
+    "url": "https://github.com/xxxcess/argos-osint/releases/download/fleetworks-nightly-v1.0.1-nightly.2054.gdb11330fd606c9a3410dd658e207d706ea8770e1/Fleetworks-1.0.1-nightly.2054.gdb11330fd606c9a3410dd658e207d706ea8770e1-db11330fd606-49272125780.1-x86_64-unknown-linux-gnu.tar.gz",
+    "bytes": 733886462,
+    "sha256": "329ac2b005903e23e001635a4e2bf6d73d6d4b2d3c7b47e9ffa799ddb70d2992"
+  }
+};
+function showNightly(selected) {
+  const archive=nightly2054[selected];
+  const link=$('fallback');
+  link.href=archive.url;
+  link.textContent='Download nightly';
+  $('availability').textContent='Preview 2054 · '+(selected.endsWith('darwin')?'Unsigned ZIP':'TAR.GZ')+' · '+size(archive.bytes);
+  const details=element('details','');
+  const row=element('div','');
+  row.className='package';
+  row.append(element('a','All releases','https://github.com/xxxcess/argos-osint/releases'),
+             element('code','SHA-256  '+archive.sha256));
+  details.append(element('summary','Download details'),row);
+  $('combined').append(details);
+}
 function renderDownloads(feed,desktop) {
   const selected=$('platform').value;
   for (const id of ['products','combined']) $(id).replaceChildren();
   $('fallback').hidden=false;
+  $('fallback').href='https://github.com/xxxcess/argos-osint/releases';
+  $('fallback').textContent='View releases';
   if (!Object.hasOwn(systems,selected)) {
     $('availability').textContent='For macOS and Linux';
     return;
@@ -84,7 +118,12 @@ function renderDownloads(feed,desktop) {
   const ready=!!$('products').querySelector('a');
   $('fallback').hidden=ready;
   $('availability').textContent=ready?'':fresh?'No stable installer yet.':'Installer could not be verified.';
-  showDesktop(desktop,selected);
+  if (fresh && !feed.packages.length && desktop?.format===1 &&
+      Array.isArray(desktop.packages) && !desktop.packages.length) {
+    showNightly(selected);
+  } else {
+    showDesktop(desktop,selected);
+  }
 }
 async function listing(name) {
   try {
