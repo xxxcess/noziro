@@ -3,60 +3,44 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<meta name="theme-color" content="#060c10">
-<title>Fleetworks — Venture, Vigil &amp; BBK</title>
-<meta name="description" content="Explore the Fleetworks desktop suite for macOS and Linux. Analyze data in Venture, investigate local activity in Vigil and replay a match in BBK.">
-<meta property="og:image" content="https://xxxcess.github.io/noziro/assets/venture.webp">
+<meta name="theme-color" content="#060709">
+<title>Downloads</title>
+<meta name="description" content="Get Venture for macOS and Linux.">
 <link rel="icon" href="assets/mark.svg">
 <link rel="stylesheet" href="style.css">
 <script defer src="site.js"></script>
+<script defer src="tide.js"></script>
+<script defer src="changes.js"></script>
 </head>
 <body>
-<header><nav class="wrap">
-<a href="#home" class="brand"><img src="assets/mark.svg" width="37" height="45" alt="">Fleetworks</a>
-<a href="#suite">Applications</a><a href="#faq">FAQ</a>
-<a class="source" href="https://github.com/xxxcess/argos-osint">GitHub</a>
-<a class="cta" href="#download">Downloads ↓</a>
-</nav></header>
-<main id="home">
-<div class="hero wrap">
-<div><div class="eyebrow"><i></i> Desktop suite preview</div>
-<h1>Meet<br><em>Venture.</em></h1>
-<p>One place to explore your data, check on your device and launch a game of BBK. Choose which apps you want on your desktop.</p>
-<div class="actions"><a class="cta" href="#suite">Explore the suite <span>↓</span></a><a href="#download">Get Fleetworks →</a></div>
-<small>macOS &nbsp; / &nbsp; Linux</small></div>
-<button class="shot" aria-label="Enlarge Venture launcher preview"><img src="assets/venture.webp" alt="Venture launcher with Vigil and BBK, notifications and downloads"><span>+</span></button>
+<main aria-label="Downloads">
+<section id="download">
+<canvas aria-hidden="true"></canvas>
+<div class="hero">
+<button class="orbit" type="button" hidden aria-expanded="false" aria-controls="changes" aria-label="Open changelog">
+<img class="mark" src="assets/mark.svg" alt="" width="86" height="105">
+</button>
+<div id="install">
+<div class="actions">
+<label class="picker"><select id="platform" aria-label="Operating system and processor">
+<option value="">Choose platform</option>
+<option value="aarch64-apple-darwin">macOS · Apple silicon</option>
+<option value="x86_64-apple-darwin">macOS · Intel</option>
+<option value="x86_64-unknown-linux-gnu">Linux · x86_64</option>
+</select></label>
+<div id="products"></div>
+<a class="cta" id="fallback" href="https://github.com/xxxcess/argos-osint/releases">View releases</a>
 </div>
-<section class="wrap" id="suite">
-<div class="eyebrow">Inside Fleetworks</div><h2>Three apps. One desktop.</h2>
-<div class="switch" role="group" aria-label="Application preview">
-<button aria-pressed="true">Venture</button><button aria-pressed="false">Vigil</button><button aria-pressed="false">BBK</button>
+<div id="availability" role="status">For macOS and Linux</div>
+<div id="combined"></div>
 </div>
-<div class="panel">
-<div class="info" aria-live="polite">
-<div class="eyebrow" id="kind">01 / Workstation</div>
-<h3 id="name">Venture</h3>
-<p id="copy">Start with a spreadsheet. Inspect the fields, follow a change back to its source and turn the evidence into a report in Dataset Studio.</p>
-<div id="views"></div>
 </div>
-<figure><button class="shot" aria-label="Enlarge application preview"><img id="preview" loading="lazy" src="assets/studio.png" alt="Dataset Studio profile with example data"><span>+</span></button><figcaption id="caption">Dataset Studio · Rune test capture</figcaption></figure>
-</div>
+<section id="changes" hidden aria-label="Changelog">
+<div class="builds" role="group" aria-label="Nightly builds"></div>
+<article aria-live="polite" aria-atomic="true"></article>
+<button type="button" class="back">Back to downloads</button>
 </section>
-<section id="download" class="wrap">
-<div class="eyebrow">Stable channel</div><h2>Get Fleetworks</h2>
-<p id="availability">Standalone Venture, Vigil and BBK are in development. Check the project releases for current desktop builds.</p>
-<div id="packages"></div>
-<div class="actions"><a class="cta" href="https://github.com/xxxcess/argos-osint/releases">Project releases</a><a href="https://github.com/xxxcess/noziro/releases">Distribution history</a></div>
-</section>
-<section id="faq" class="wrap">
-<div class="eyebrow">Before you start</div><h2>Common questions</h2>
-<details open><summary>What can I install today?</summary><p>The current project packages the workstation and apps together. The separate launcher, Vigil and BBK screens show the planned experience. Release notes list the builds available for each platform.</p></details>
-<details><summary>Which build should I choose?</summary><p>On a Mac, open About This Mac. Choose Apple silicon for an Apple M-series chip or Intel for an Intel processor. The Linux desktop target is x86_64. A Linux server image is a separate download.</p></details>
-<details><summary>Does Vigil start monitoring when I open it?</summary><p>No. You review the scope and confirm observation first. You can inspect saved findings without starting a new session. File and network coverage varies by platform.</p></details>
-<details><summary>Where do my records go?</summary><p>Embedded mode works with local records. Connecting a distributed backend or using an external provider can send data off the device. Check the selected connection and provider before sharing evidence.</p></details>
-<details><summary>How do I report a problem?</summary><p>Include the app version, operating system and steps to reproduce it in a <a href="https://github.com/xxxcess/argos-osint/issues/new">GitHub issue</a>. Remove sensitive file paths, credentials and private records before posting.</p></details>
 </section>
 </main>
-<footer class="wrap"><a href="#home" class="brand"><img src="assets/mark.svg" width="30" height="38" alt="">Fleetworks</a><a href="https://github.com/xxxcess/argos-osint/tree/nightly/docs">Documentation</a><a href="#home">Back to top ↑</a></footer>
-<dialog aria-label="Expanded preview"><button aria-label="Close preview">Close ×</button><img alt=""></dialog>
+<footer class="wrap"><a class="source" href="https://github.com/xxxcess/argos-osint">GitHub</a><button type="button" id="history" hidden>Changelog</button><a href="https://github.com/xxxcess/argos-osint/issues">Support</a></footer>
 </body></html>

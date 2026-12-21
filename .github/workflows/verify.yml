@@ -1,0 +1,27 @@
+name: Verify Fleetworks distribution
+on:
+  pull_request:
+    branches: [master, main]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Verify release selection, trust and recovery
+        run: |
+          python3 -m pip install -r scripts/requirements.txt
+          python3 -m unittest discover -s scripts
+          node --check site/site.js
+      - name: Check catalog rendering against synthetic data
+        run: |
+          python3 -m pip install playwright==1.66.1
+          python3 -m playwright install chromium --only-shell
+          python3 scripts/check_site.py
