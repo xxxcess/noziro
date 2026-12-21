@@ -23,7 +23,7 @@ def sha(data):
     return hashlib.sha256(data).hexdigest()
 
 
-class SuitePreview(unittest.TestCase):
+class PreviewFixture(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
@@ -42,7 +42,7 @@ class SuitePreview(unittest.TestCase):
                         path='.github/workflows/venture-nightly.yml')
         self.live = preview(6)
         self.start(patch.object(suite, 'remote', side_effect=self.api))
-        self.start(patch.object(suite, 'read', return_value=self.manifest))
+        self.read = self.start(patch.object(suite, 'read', return_value=self.manifest))
         self.download = self.start(patch.object(suite, 'archive_identity',
                                                 side_effect=lambda url: sha(url.split('/')[-1].encode())))
 
@@ -64,6 +64,8 @@ class SuitePreview(unittest.TestCase):
         self.assertEqual(url, base + '2')
         return dict(workflow_runs=[self.run])
 
+
+class SuitePreview(PreviewFixture):
     def test_sync_and_pin(self):
         suite.sync(self.path, [dict(self.release, tag_name='v1.0.2')] * 105 + [self.release])
         self.assertEqual(json.loads(self.path.read_text()), self.data)
@@ -94,3 +96,117 @@ class SuitePreview(unittest.TestCase):
         self.download.side_effect = lambda url: '0'*64
         self.assertRaises(ValueError, suite.sync, self.path, [self.release])
         self.assertEqual(json.loads(self.path.read_text()), preview(5))
+
+
+def single(target, number=7):
+    data = preview(number)
+    data['packages'] = [p for p in data['packages'] if p['target'] == target]
+    return data
+
+
+class PlatformPreview(PreviewFixture):
+    target, sibling, other = suite.TARGETS
+
+    def setUp(self):
+        super().setUp()
+        self.path = self.path.with_name('venture-platforms.json')
+        self.live = dict(format=1, platforms={})
+        self.data = single(self.target)
+        self.tag = 'venture-platform-' + self.target + '-v' + self.data['version']
+        self.release.update(tag_name=self.tag)
+        self.release['assets'] = [asset for asset in self.release['assets']
+                                  if asset['name'] in ('suite.json', self.data['packages'][0]['name'])]
+        for asset in self.release['assets']:
+            asset.update(state='uploaded', uploader=dict(login='github-actions[bot]'))
+        self.set_manifest(self.data)
+        self.run.update(id=123, name='Venture Nightly', conclusion=None)
+        self.job = dict(run_id=123, head_sha=self.data['revision'], name='Publish / ' + self.target,
+                        status='completed', conclusion='success')
+        self.jobs = [self.job]
+
+    def set_manifest(self, record):
+        self.read.return_value = json.dumps(record).encode()
+        self.release['assets'][-1].update(size=len(self.read.return_value),
+                                          digest='sha256:' + sha(self.read.return_value))
+
+    def api(self, url):
+        if url == suite.LIVE_PLATFORMS:
+            if isinstance(self.live, Exception):
+                raise self.live
+            return self.live
+        if url.startswith(suite.API + '/actions/runs?'):
+            self.assertNotIn('status=', url)
+            return super().api(url.replace('&head_sha=', '&status=success&head_sha='))
+        if url == suite.API + '/actions/runs/123/jobs?per_page=100&page=1':
+            return dict(jobs=[dict(self.job, name='Installer / ' + self.target)] * 100)
+        if url == suite.API + '/actions/runs/123/jobs?per_page=100&page=2':
+            return dict(jobs=self.jobs)
+        return super().api(url)
+
+    def test_pin_and_advance_without_successful_siblings(self):
+        self.live = suite.HTTPError(suite.LIVE_PLATFORMS, 404, 'Missing', {}, None)
+        with patch.object(suite, 'PLATFORMS', self.path):
+            suite.pin(self.tag)
+        self.assertEqual(json.loads(self.path.read_text()), dict(format=1, platforms={self.target: self.data}))
+        self.assertEqual(self.download.call_count, 1)
+        self.run.update(conclusion='failure')
+        self.job.update(name='Reusable / Publish / ' + self.target)
+        self.assertEqual(suite.verify(self.tag, self.data, self.target), self.data)
+        self.assertEqual(self.download.call_count, 1)
+
+    def test_exact_publication_required(self):
+        for key, bad in [('name', 'Other Publish / ' + self.target), ('name', 'Publish / ' + self.sibling),
+                         ('name', self.job['name'] + ' extra'), ('run_id', 124), ('head_sha', 'a'*40),
+                         ('conclusion', 'failure'), ('status', 'in_progress')]:
+            with self.subTest(key=key), patch.dict(self.job, {key: bad}):
+                self.assertRaises(ValueError, suite.verify, self.tag, target=self.target)
+        for key, bad in [('head_repository', dict(full_name='fork/repo')), ('name', 'Unrelated'),
+                         ('event', 'pull_request'), ('run_number', 1), ('head_branch', 'dev')]:
+            with self.subTest(key=key), patch.dict(self.run, {key: bad}):
+                self.assertRaises(ValueError, suite.verify, self.tag, target=self.target)
+        self.jobs.clear()
+        self.assertRaises(ValueError, suite.verify, self.tag, target=self.target)
+        self.download.assert_not_called()
+
+    def test_corrupt_or_wrong_target(self):
+        for subject, key, bad in [(self.release, 'author', dict(login='other')),
+                                  (self.release['assets'][0], 'uploader', dict(login='other')),
+                                  (self.release['assets'][0], 'digest', 'sha256:' + 'b'*64),
+                                  (self.release['assets'][1], 'size', 0)]:
+            with patch.dict(subject, {key: bad}):
+                self.assertRaises(ValueError, suite.verify, self.tag, target=self.target)
+        for record in [preview(), single(self.sibling), single(self.target, 8)]:
+            self.set_manifest(record)
+            self.assertRaises(ValueError, suite.verify, self.tag, target=self.target)
+        self.download.assert_not_called()
+
+    def test_stale_corrupt_and_missing_targets_preserve_pins(self):
+        self.live['platforms'][self.target] = single(self.target, 5)
+        suite.write(self.path, dict(format=1, platforms={self.sibling: single(self.sibling, 6)}))
+        self.download.side_effect = lambda url: '0'*64
+        stale = dict(self.release, tag_name=suite.prefix(self.sibling) + preview(4)['version'])
+        suite.sync_platforms(self.path, [self.release, stale])
+        self.assertEqual(json.loads(self.path.read_text())['platforms'],
+                         {self.target: single(self.target, 5), self.sibling: single(self.sibling, 6)})
+        self.assertRaises(ValueError, suite.verify, self.tag, single(self.target, 8), self.target)
+
+    def test_invalid_sibling_does_not_block_advance(self):
+        bad = dict(self.release, tag_name=suite.prefix(self.sibling) + preview()['version'])
+        with patch.object(suite, 'remote', side_effect=lambda url: dict(bad, author=dict(login='other'))
+                          if url.endswith('/' + bad['tag_name']) else self.api(url)):
+            suite.sync_platforms(self.path, iter([bad, self.release]))
+        self.assertEqual(json.loads(self.path.read_text())['platforms'], {self.target: self.data})
+
+    def test_redeploy_merges_latest_by_target_and_rejects_conflict(self):
+        suite.write(self.path, dict(format=1, platforms={self.target: self.data, self.sibling: single(self.sibling, 6)}))
+        self.live['platforms'] = {self.target: single(self.target, 5), self.sibling: single(self.sibling, 8)}
+        suite.sync_platforms(self.path, [self.release], redeploy=True)
+        self.assertEqual(json.loads(self.path.read_text())['platforms'],
+                         {self.target: self.data, self.sibling: single(self.sibling, 8)})
+        self.live['platforms'][self.target] = dict(self.data, published_at='2026-01-01T00:00:00Z')
+        self.assertRaises(ValueError, suite.latest_platforms, self.path)
+        self.live['platforms'][self.target] = single(self.other, 9)
+        self.assertRaises(ValueError, suite.latest_platforms, self.path)
+        self.live = suite.HTTPError(suite.LIVE_PLATFORMS, 503, 'Unavailable', {}, None)
+        self.assertRaises(suite.HTTPError, suite.latest_platforms, self.path)
+        self.download.assert_not_called()

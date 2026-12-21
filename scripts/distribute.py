@@ -533,7 +533,9 @@ def main():
                     'Missing pinned root for existing channel ' + channel)
     suite = CATALOG.with_name('venture-nightly.json')
     if suite.is_file():
-        pin_suite.sync(suite, [] if redeploy else releases(UPSTREAM), redeploy)
+        previews = () if redeploy else tuple(releases(UPSTREAM))
+        pin_suite.sync(suite, previews, redeploy)
+        pin_suite.sync_platforms(suite.with_name(pin_suite.PLATFORMS.name), previews, redeploy)
     CATALOG.write_text(json.dumps(last, indent=2)+'\n')
     print('Public desktop catalog:', last.get('tag','no stable native inventory'))
 
