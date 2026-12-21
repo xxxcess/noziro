@@ -1,4 +1,5 @@
 """Optional local browser check against in-memory catalogs. No remote requests."""
+import json
 from pathlib import Path
 from shutil import which
 from urllib.parse import urlsplit
@@ -20,16 +21,7 @@ def single(target, number):
     return record
 
 
-def check(browser, width, height):
-    page = browser.new_page(viewport={'width': width, 'height': height}, reduced_motion='reduce')
-    errors = []
-    page.on('pageerror', lambda error: errors.append(str(error)))
-    feed = dict(format=3, channel='stable', expires='2099-01-01T00:00:00Z', packages=[])
-    suite = dict(format=1, packages=[])
-    singles = dict(format=1, platforms={})
-    desktop = dict(format=1, tag='v2.0.0', packages=[dict(
-        name='Fleetworks-desktop.zip', bytes=512, target=MAC, sha256='a'*64)])
-
+def mount_catalogs(page, feed, desktop, suite, singles):
     def route(request):
         path = urlsplit(request.request.url).path.removeprefix('/noziro/')
         if path == 'catalog/products.json':
@@ -46,6 +38,117 @@ def check(browser, width, height):
             request.abort()
 
     page.route('**/*', route)
+
+
+def check_detection(browser):
+    entries = {target: single(target, number) for number, target in enumerate((MAC, INTEL, LINUX), 8)}
+    feed = dict(format=3, channel='stable', packages=[])
+    desktop = dict(format=1, packages=[])
+    singles = dict(format=1, platforms=entries)
+
+    def verify(page, target):
+        record = entries[target]
+        tag = f"venture-platform-{target}-v{record['version']}"
+        item = record['packages'][0]
+        assert page.input_value('#platform') == target
+        assert page.locator('#fallback').is_visible()
+        assert page.get_attribute('#fallback', 'href') == (
+            f"https://github.com/xxxcess/argos-osint/releases/download/{tag}/{item['name']}")
+        assert item['sha256'] in page.text_content('#combined code')
+        page.locator('.orbit').click()
+        assert page.get_attribute('#changes article a', 'href') == (
+            'https://github.com/xxxcess/argos-osint/releases/tag/' + tag)
+        page.keyboard.press('Escape')
+
+    def scenario(os, platform, expected, *, hints=None, touch=0, delayed=False, gpu=None):
+        ua = f'Mozilla/5.0 ({os}) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/145.0.0.0 Safari/537.36'
+        page = browser.new_page(user_agent=ua, reduced_motion='reduce')
+        errors = []
+        page.on('pageerror', lambda error: errors.append(str(error)))
+        mount_catalogs(page, feed, desktop, preview(), singles)
+        config = dict(platform=platform, touch=touch, hints=hints, delayed=delayed, gpu=gpu)
+        page.add_init_script("""(({platform, touch, hints, delayed, gpu}) => {
+            // Do not inherit the test runner's CPU or GPU identity.
+            const getContext = HTMLCanvasElement.prototype.getContext;
+            HTMLCanvasElement.prototype.getContext = function(kind, ...args) {
+                if (!kind.includes('webgl')) return getContext.call(this, kind, ...args);
+                return gpu && {
+                    getExtension: name => name === 'WEBGL_debug_renderer_info'
+                        ? {UNMASKED_RENDERER_WEBGL: 0x9246} : null,
+                    getParameter: key => key === 0x9246 ? gpu : null
+                };
+            };
+            const data = hints && {
+                platform: hints.platform,
+                mobile: hints.mobile || false,
+                getHighEntropyValues: async keys => {
+                    window.requestedHints = keys;
+                    if (delayed) await new Promise(resolve => window.finishHints = resolve);
+                    return Object.fromEntries(keys.map(key => [key, hints[key]]));
+                }
+            };
+            Object.defineProperties(navigator, {
+                platform: {value: platform},
+                maxTouchPoints: {value: touch},
+                userAgentData: {value: data || undefined}
+            });
+        })(""" + json.dumps(config) + ")")
+        page.goto(BASE + 'index.html', wait_until='domcontentloaded')
+        if delayed:
+            page.wait_for_function("typeof window.finishHints === 'function'")
+            page.select_option('#platform', INTEL)
+            page.evaluate('window.finishHints()')
+        page.wait_for_load_state('networkidle')
+        if hints and hints['platform'] == 'macOS' and not touch:
+            assert {'architecture', 'bitness'} <= set(page.evaluate('window.requestedHints') or []), os
+        assert page.input_value('#platform') == expected, (os, hints, page.input_value('#platform'))
+        if expected:
+            verify(page, expected)
+        else:
+            assert page.locator('#fallback').is_hidden() and not page.get_attribute('#fallback', 'href')
+            assert not page.locator('#products a, #combined code').count()
+        manual = INTEL if expected == MAC else MAC
+        page.select_option('#platform', manual)
+        verify(page, manual)
+        assert not errors, errors
+        page.close()
+
+    # Mac Chrome advertises Intel in its reduced user agent even on Apple silicon.
+    mac = 'Macintosh; Intel Mac OS X 10_15_7'
+    arm = dict(platform='macOS', architecture='arm', bitness='64')
+    x86 = dict(platform='macOS', architecture='x86', bitness='64')
+    scenario(mac, 'MacIntel', MAC, hints=arm)
+    scenario(mac, 'MacIntel', INTEL, hints=x86)
+    scenario(mac, 'MacIntel', INTEL, hints=arm, delayed=True)
+    scenario('Macintosh; arm64 Mac OS X 14_5', 'MacIntel', MAC)
+    scenario(mac, 'MacIntel', '')
+    scenario(mac, 'MacIntel', '', gpu='Apple GPU')
+    scenario(mac, 'MacIntel', MAC, gpu='ANGLE (Apple, Apple M3 Pro, Metal)')
+    scenario(mac, 'MacIntel', INTEL, gpu='Intel Iris Plus Graphics')
+    scenario('X11; Linux x86_64', 'Linux x86_64', LINUX)
+    scenario('X11; Linux x86_64', 'Linux x86_64', '',
+             hints=dict(platform='Linux', architecture='arm', bitness='64'))
+    scenario('X11; Linux aarch64', 'Linux aarch64', '',
+             hints=dict(platform='Linux', architecture='arm', bitness='64'))
+    scenario('Windows NT 10.0; Win64; x64', 'Win32', '',
+             hints=dict(platform='Windows', architecture='x86', bitness='64'))
+    scenario('Linux x86_64; Android 14; Pixel', 'Linux x86_64', '', touch=5,
+             hints=dict(platform='Android', mobile=True, architecture='x86', bitness='64'))
+    scenario('iPad; CPU OS 17_0 like Mac OS X', 'iPad', '', touch=5)
+    scenario(mac, 'MacIntel', '', touch=5, hints=arm)  # iPadOS desktop mode
+
+
+def check(browser, width, height):
+    page = browser.new_page(viewport={'width': width, 'height': height}, reduced_motion='reduce')
+    errors = []
+    page.on('pageerror', lambda error: errors.append(str(error)))
+    feed = dict(format=3, channel='stable', expires='2099-01-01T00:00:00Z', packages=[])
+    suite = dict(format=1, packages=[])
+    singles = dict(format=1, platforms={})
+    desktop = dict(format=1, tag='v2.0.0', packages=[dict(
+        name='Fleetworks-desktop.zip', bytes=512, target=MAC, sha256='a'*64)])
+
+    mount_catalogs(page, feed, desktop, suite, singles)
     links = page.locator('#products a.cta')
 
     def fits():
@@ -260,6 +363,7 @@ def check(browser, width, height):
 if __name__ == '__main__':
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch(executable_path=which('chromium'))
+        check_detection(browser)
         for size in ((1280, 800), (640, 480), (375, 740)):
             check(browser, *size)
         browser.close()
